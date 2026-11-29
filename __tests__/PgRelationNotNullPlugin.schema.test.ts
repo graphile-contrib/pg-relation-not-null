@@ -1,0 +1,395 @@
+// A real schema build: the catalog read as the role the schema is built under, the
+// declared keys `PgFakeConstraintsPlugin` turns into constraints, and the relation
+// fields `PgRelationsPlugin` publishes from them. The lab is built as a role that is
+// not its owner (the owner case is a table the role owns), once without the plugin
+// and once with it, and each relation's published type is compared. That build needs
+// a live PostgreSQL, so this file is run by `yarn test:lab` in the CI `lab` job
+// (PostgreSQL 15-18) and is not part of `yarn test`: a job without a server would
+// otherwise report a skipped test, which is not a green result.
+
+import assert from 'node:assert/strict'
+import process from 'node:process'
+import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import type { GraphQLObjectType, GraphQLSchema } from 'graphql'
+import pg from 'pg'
+import { makeSchema } from 'postgraphile'
+import { makePgService } from 'postgraphile/adaptors/pg'
+import { PostGraphileAmberPreset } from 'postgraphile/presets/amber'
+import { PgRelationNotNullPlugin } from '../src/PgRelationNotNullPlugin/index.ts'
+
+const DATABASE = 'pg_relation_not_null_lab'
+const S = 'lab'
+// Not `pg_…`: PostgreSQL reserves that prefix for its own roles.
+const READER = 'relation_not_null_reader'
+
+// A view's declared key, its key column declared non-null, and the `@backedBy` tail
+// under test.
+const declaredView = (name: string, from: string, backedBy: string | null): string => `
+create view ${S}.${name} as select id, currency_id from ${S}.${from};
+comment on view ${S}.${name} is E'@primaryKey id\\n@foreignKey (currency_id) references ${S}.currency (id)${
+  backedBy === null ? '' : `|@backedBy ${backedBy}`
+}';
+comment on column ${S}.${name}.currency_id is E'@notNull';
+`
+
+/** `NOT ENFORCED` foreign keys exist from PostgreSQL 18. */
+const fixture = (notEnforced: boolean): string => `
+create schema ${S};
+grant usage on schema ${S} to ${READER};
+
+create table ${S}.currency (id int primary key, code text not null);
+-- Row security on, the role subject to it: a row may be hidden.
+create table ${S}.secret (id int primary key);
+alter table ${S}.secret enable row level security;
+create policy secret_some on ${S}.secret for select using (id > 0);
+-- Row security on, but the role owns the table and is not forced: nothing hidden.
+create table ${S}.owned (id int primary key);
+alter table ${S}.owned enable row level security;
+alter table ${S}.owned owner to ${READER};
+-- The owner forced under its own policies: a row may be hidden again.
+create table ${S}.forced (id int primary key);
+alter table ${S}.forced enable row level security;
+alter table ${S}.forced force row level security;
+create policy forced_some on ${S}.forced for select using (id > 0);
+alter table ${S}.forced owner to ${READER};
+-- The role reads the row but not its key column.
+create table ${S}.keyless (id int primary key, label text);
+-- Keys whose target the constraint does not guarantee at every read.
+create table ${S}.unchecked (id int primary key);
+create table ${S}.deferred (id int primary key);
+create table ${S}.unenforced (id int primary key);
+
+create table ${S}.item (
+  id int primary key,
+  currency_id int not null references ${S}.currency (id),
+  optional_currency_id int references ${S}.currency (id),
+  secret_id int not null references ${S}.secret (id),
+  owned_id int not null references ${S}.owned (id),
+  forced_id int not null references ${S}.forced (id),
+  keyless_id int not null references ${S}.keyless (id),
+  unchecked_id int not null,
+  deferred_id int not null references ${S}.deferred (id) deferrable initially immediate,
+  unenforced_id int not null${notEnforced ? ` references ${S}.unenforced (id) not enforced` : ''},
+  -- A key a smart tag states, with no constraint behind it.
+  tagged_currency_id int not null
+);
+alter table ${S}.item add constraint item_unchecked_id_fkey
+  foreign key (unchecked_id) references ${S}.unchecked (id) not valid;
+comment on table ${S}.item is E'@foreignKey (tagged_currency_id) references ${S}.currency (id)|@fieldName taggedCurrency';
+
+-- A second real key to the currency, and one not validated.
+create table ${S}.price (
+  id int primary key,
+  currency_id int not null references ${S}.currency (id)
+);
+create table ${S}.draft_price (id int primary key, currency_id int not null);
+alter table ${S}.draft_price add constraint draft_price_currency_id_fkey
+  foreign key (currency_id) references ${S}.currency (id) not valid;
+
+${declaredView('backed_view', 'item', `${S}.item.item_currency_id_fkey`)}
+${declaredView('unbacked_view', 'item', null)}
+${declaredView('stale_view', 'item', `${S}.item.item_gone_fkey`)}
+${declaredView('mismatched_view', 'item', `${S}.item.item_secret_id_fkey`)}
+${declaredView('unvalidated_view', 'draft_price', `${S}.draft_price.draft_price_currency_id_fkey`)}
+
+-- One key per branch: every named key must hold.
+create view ${S}.union_view as
+  select id, currency_id from ${S}.item union all select id, currency_id from ${S}.price;
+comment on view ${S}.union_view is E'@foreignKey (currency_id) references ${S}.currency (id)|@backedBy ${S}.item.item_currency_id_fkey, ${S}.price.price_currency_id_fkey';
+comment on column ${S}.union_view.currency_id is E'@notNull';
+create view ${S}.partial_union_view as
+  select id, currency_id from ${S}.item union all select id, currency_id from ${S}.draft_price;
+comment on view ${S}.partial_union_view is E'@foreignKey (currency_id) references ${S}.currency (id)|@backedBy ${S}.item.item_currency_id_fkey, ${S}.draft_price.draft_price_currency_id_fkey';
+comment on column ${S}.partial_union_view.currency_id is E'@notNull';
+
+-- A backed key over a column nothing declares non-null.
+create view ${S}.nullable_view as select id, currency_id from ${S}.item;
+comment on view ${S}.nullable_view is E'@primaryKey id\\n@foreignKey (currency_id) references ${S}.currency (id)|@backedBy ${S}.item.item_currency_id_fkey';
+
+-- A stored copy outlives the rows its keys referenced.
+create materialized view ${S}.item_copy as select id, currency_id from ${S}.item;
+comment on materialized view ${S}.item_copy is E'@primaryKey id\\n@foreignKey (currency_id) references ${S}.currency (id)|@backedBy ${S}.item.item_currency_id_fkey';
+comment on column ${S}.item_copy.currency_id is E'@notNull';
+
+-- A target that is a view: its rows are a predicate's.
+create view ${S}.live_currency as select id, code from ${S}.currency where id > 0;
+comment on view ${S}.live_currency is E'@primaryKey id';
+comment on table ${S}.price is E'@foreignKey (currency_id) references ${S}.live_currency (id)|@fieldName liveCurrency|@backedBy ${S}.price.price_currency_id_fkey';
+
+-- A relational polymorphic root: its relations are published on the interface, and
+-- each variant reaches them through a copy.
+create table ${S}.vehicle (
+  id int primary key,
+  kind text not null,
+  currency_id int not null references ${S}.currency (id)
+);
+comment on table ${S}.vehicle is E'@interface mode:relational type:kind\\n@type car references:car';
+create table ${S}.car (
+  id int primary key references ${S}.vehicle (id),
+  seats int not null
+);
+
+grant select on all tables in schema ${S} to ${READER};
+revoke select on ${S}.keyless from ${READER};
+grant select (label) on ${S}.keyless to ${READER};
+`
+
+interface Case {
+  name: string
+  type: string
+  field: string
+  target: string
+  proven: boolean
+}
+
+const CASES: Case[] = [
+  {
+    name: 'a not-null key under a validated foreign key to a table the role reads',
+    type: 'Item',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: true
+  },
+  {
+    name: 'the role owns the target and row security is not forced on it',
+    type: 'Item',
+    field: 'ownedByOwnedId',
+    target: 'Owned',
+    proven: true
+  },
+  {
+    name: 'a nullable key column',
+    type: 'Item',
+    field: 'currencyByOptionalCurrencyId',
+    target: 'Currency',
+    proven: false
+  },
+  {
+    name: 'row security on the target, the role subject to it',
+    type: 'Item',
+    field: 'secretBySecretId',
+    target: 'Secret',
+    proven: false
+  },
+  {
+    name: 'row security forced on the target the role owns',
+    type: 'Item',
+    field: 'forcedByForcedId',
+    target: 'Forced',
+    proven: false
+  },
+  {
+    name: 'the role may not read the referenced key column',
+    type: 'Item',
+    field: 'keylessByKeylessId',
+    target: 'Keyless',
+    proven: false
+  },
+  {
+    name: 'a foreign key not validated',
+    type: 'Item',
+    field: 'uncheckedByUncheckedId',
+    target: 'Unchecked',
+    proven: false
+  },
+  {
+    name: 'a deferrable foreign key',
+    type: 'Item',
+    field: 'deferredByDeferredId',
+    target: 'Deferred',
+    proven: false
+  },
+  {
+    name: 'a declared key on a table without @backedBy',
+    type: 'Item',
+    field: 'taggedCurrency',
+    target: 'Currency',
+    proven: false
+  },
+  {
+    name: 'a declared key on a view backed by a real foreign key',
+    type: 'BackedView',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: true
+  },
+  {
+    name: 'a declared key on a view without @backedBy',
+    type: 'UnbackedView',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: false
+  },
+  {
+    name: '@backedBy naming a constraint that does not exist',
+    type: 'StaleView',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: false
+  },
+  {
+    name: '@backedBy naming a foreign key to another target',
+    type: 'MismatchedView',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: false
+  },
+  {
+    name: '@backedBy naming a foreign key not validated',
+    type: 'UnvalidatedView',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: false
+  },
+  {
+    name: "@backedBy naming every branch's real foreign key",
+    type: 'UnionView',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: true
+  },
+  {
+    name: '@backedBy where one named key does not hold',
+    type: 'PartialUnionView',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: false
+  },
+  {
+    name: 'a backed key over a column not declared non-null',
+    type: 'NullableView',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: false
+  },
+  {
+    name: "a materialized view's backed key",
+    type: 'ItemCopy',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: false
+  },
+  {
+    name: 'a target that is a view',
+    type: 'Price',
+    field: 'liveCurrency',
+    target: 'LiveCurrency',
+    proven: false
+  },
+  {
+    name: "a polymorphic root's relation",
+    type: 'Vehicle',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: false
+  }
+]
+
+const NOT_ENFORCED_CASE: Case = {
+  name: 'a foreign key not enforced',
+  type: 'Item',
+  field: 'unenforcedByUnenforcedId',
+  target: 'Unenforced',
+  proven: false
+}
+
+/**
+ * `release()` returns when the pool has sent its goodbyes, not when the server has reaped
+ * the backends; `DROP DATABASE … WITH (FORCE)` would then terminate them under a client
+ * that logs the termination as an error. Waits (for two seconds at most) until none is left.
+ */
+async function backendsGone(admin: pg.Client, database: string): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const { rowCount } = await admin.query('select 1 from pg_stat_activity where datname = $1', [
+      database
+    ])
+    if (rowCount === 0) return
+    await sleep(20)
+  }
+}
+
+function fieldType(schema: GraphQLSchema, typeName: string, fieldName: string): string {
+  const type = schema.getType(typeName) as GraphQLObjectType | undefined
+  assert.ok(type, `${typeName} is published`)
+  const field = type.getFields()[fieldName]
+  assert.ok(field, `${typeName}.${fieldName} is published`)
+  return String(field.type)
+}
+
+test('a forward relation is non-null exactly where the catalog proves its target', async () => {
+  const host = process.env['PGHOST'] ?? '127.0.0.1'
+  const port = process.env['PGPORT'] ?? '5432'
+  const user = process.env['PGUSER'] ?? 'postgres'
+  const adminDatabase = process.env['PGDATABASE'] ?? 'postgres'
+  const admin = new pg.Client({
+    connectionString: `postgres://${user}@${host}:${port}/${adminDatabase}`
+  })
+  await admin.connect()
+  const labUrl = `postgres://${user}@${host}:${port}/${DATABASE}`
+  let pool: pg.Pool | undefined
+  try {
+    await admin.query(`DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`)
+    await admin.query(`DROP ROLE IF EXISTS ${READER}`)
+    await admin.query(`CREATE ROLE ${READER} NOLOGIN`)
+    await admin.query(`CREATE DATABASE ${DATABASE}`)
+    const { rows } = await admin.query<{ version: number }>(
+      "select current_setting('server_version_num')::int as version"
+    )
+    const notEnforced = (rows[0]?.version ?? 0) >= 180000
+    const lab = new pg.Client({ connectionString: labUrl })
+    await lab.connect()
+    try {
+      await lab.query(fixture(notEnforced))
+    } finally {
+      await lab.end()
+    }
+
+    pool = new pg.Pool({ connectionString: labUrl })
+    const build = async (withPlugin: boolean): Promise<GraphQLSchema> => {
+      const { schema } = await makeSchema({
+        extends: [PostGraphileAmberPreset],
+        plugins: withPlugin ? [PgRelationNotNullPlugin()] : [],
+        pgServices: [
+          makePgService({ pool, schemas: [S], pgSettingsForIntrospection: { role: READER } })
+        ]
+      })
+      return schema
+    }
+    const without = await build(false)
+    const withPlugin = await build(true)
+
+    for (const relation of notEnforced ? [...CASES, NOT_ENFORCED_CASE] : CASES) {
+      assert.equal(
+        fieldType(without, relation.type, relation.field),
+        relation.target,
+        `without the plugin, ${relation.name} is nullable`
+      )
+      assert.equal(
+        fieldType(withPlugin, relation.type, relation.field),
+        relation.proven ? `${relation.target}!` : relation.target,
+        `with the plugin, ${relation.name}`
+      )
+    }
+
+    // A backward relation is never touched: the referenced table's fields keep their
+    // types.
+    const fieldTypes = (schema: GraphQLSchema): Record<string, string> =>
+      Object.fromEntries(
+        Object.entries((schema.getType('Currency') as GraphQLObjectType).getFields()).map(
+          ([name, field]) => [name, String(field.type)]
+        )
+      )
+    assert.ok(
+      Object.keys(fieldTypes(without)).length > 2,
+      'Currency publishes its backward relations'
+    )
+    assert.deepEqual(fieldTypes(withPlugin), fieldTypes(without))
+  } finally {
+    await pool?.end()
+    await backendsGone(admin, DATABASE)
+    await admin.query(`DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`).catch(() => undefined)
+    await admin.query(`DROP ROLE IF EXISTS ${READER}`).catch(() => undefined)
+    await admin.end()
+  }
+})
