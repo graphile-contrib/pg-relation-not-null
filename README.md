@@ -1,12 +1,23 @@
 # @graphile-contrib/pg-relation-not-null
 
-An opt-in PostGraphile v5 plugin that publishes a forward relation — from a row to
-the row its key references — as non-null where the PostgreSQL catalog proves the
+A PostGraphile v5 plugin that marks a forward relation (from a row to the row
+its key references) as non-nullable where the PostgreSQL catalog proves the
 target row is always there for the role the schema is built under.
 
-PostGraphile publishes every forward relation nullable, because row-level security
-may hide the target row from the reading role. Often the catalog shows it cannot,
-and a client is left handling a `null` that never comes.
+PostGraphile publishes every forward relation nullable, [because row-level
+security may hide the target row from the reading
+role](https://postgraphile.org/postgraphile/5/why-nullable#relations-rls-visibility).
+Often the catalog shows it cannot, and assuming things never change, the client
+is left handling a `null` that never comes.
+
+> [!WARNING]
+> Benjie's note: beware that changing a relation from non-nullable to nullable
+> is a breaking change (existing clients won't have needed null handling code,
+> but nulls are now possible), so be sure that these rules aren't just true for
+> your rows now, but will remain true for the lifetime of all of your existing
+> clients. In particular note that adding or changing your RLS policies may
+> change the nullability assertions you can make about a row as seen by a
+> consumer.
 
 ## Install
 
