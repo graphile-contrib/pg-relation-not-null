@@ -479,6 +479,12 @@ test('a forward relation is non-null exactly where the catalog proves its target
         `${mode}: Currency publishes its backward relations`
       )
       assert.deepEqual(fieldTypes(withPlugin), fieldTypes(without), mode)
+      // What the plugin asks the introspection for publishes nothing of its own.
+      assert.deepEqual(
+        Object.keys(withPlugin.getTypeMap()).sort(),
+        Object.keys(without.getTypeMap()).sort(),
+        `${mode}: the same types are published`
+      )
     }
     assert.deepEqual(wrong, [])
   } finally {

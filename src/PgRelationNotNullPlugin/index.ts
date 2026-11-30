@@ -9,35 +9,32 @@
 // registered. So a relation the plugin proves publishes exactly as one carrying the
 // tail. The plugin only ever adds the tag; a relation it cannot prove is left as it
 // found it. It reads nothing but the introspection every plugin shares, so it knows
-// no other plugin.
+// no other plugin, and it decides each relation from that relation's own constraint
+// and the keys its `@backedBy` names, whatever ran before it.
 import type {} from 'postgraphile'
-import { foreignKeyFactsOf } from './catalog.ts'
-import type { ForeignKeyFacts } from './catalog.ts'
+import { guarantorFacts } from './catalog.ts'
+import { backedByForeignKeys } from './policy.ts'
 import { provesRelation } from './rule.ts'
 
 export function PgRelationNotNullPlugin(): GraphileConfig.Plugin {
-  // The introspection's foreign keys, by service, read as the service's own role;
-  // every relation is decided later, at registration.
-  const factsByService = new Map<string, ForeignKeyFacts[]>()
   return {
     name: 'PgRelationNotNullPlugin',
-    version: '0.1.0',
+    version: '0.2.0',
     description:
       'Publishes a forward relation non-null where the introspection proves its target ' +
       'row exists and is visible to the role the schema is built under.',
     gather: {
       hooks: {
-        pgIntrospection_introspection(_info, event) {
-          const { introspection, serviceName } = event
-          factsByService.set(serviceName, foreignKeyFactsOf(introspection))
+        pgIntrospection_options(_info, { options }) {
+          if (options.multipass) options.multipass.policies.push(backedByForeignKeys)
         },
-        pgRelations_relation(_info, event) {
+        async pgRelations_relation(info, event) {
           const { relation, pgConstraint, serviceName } = event
-          const facts = factsByService.get(serviceName)
           const source = pgConstraint.getClass()
           const target = pgConstraint.getForeignClass()
           const foreignSchema = target?.getNamespace()?.nspname
-          if (!facts || !source || !target || !foreignSchema) return
+          if (!source || !target || !foreignSchema) return
+          const { introspection } = await info.helpers.pgIntrospection.getService(serviceName)
           const attributes = relation.localCodec.attributes
           const proven = provesRelation(
             {
@@ -53,7 +50,7 @@ export function PgRelationNotNullPlugin(): GraphileConfig.Plugin {
               foreignRelation: target.relname,
               foreignColumns: relation.remoteAttributes
             },
-            facts
+            guarantorFacts(introspection, pgConstraint)
           )
           if (!proven) return
           const extensions = (relation.extensions ??= Object.create(null) as NonNullable<

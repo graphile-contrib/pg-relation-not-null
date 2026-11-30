@@ -123,7 +123,6 @@ __metadata:
     "@types/node": "npm:^22.10.2"
     "@types/pg": "npm:^8.23.1"
     pg: "npm:^8.16.3"
-    pg-introspection: "npm:^2.0.0-aardvark.next-20261126000638"
     postgraphile: "npm:^5.3.0-aardvark.next-20261126000638"
     prettier: "npm:^3.9.6"
     typescript: "npm:^5.5.4"

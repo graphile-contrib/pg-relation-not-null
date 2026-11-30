@@ -1,6 +1,6 @@
 {
   "name": "@graphile-contrib/pg-relation-not-null",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Publish PostGraphile forward relations non-null where the PostgreSQL catalog proves the target row exists.",
   "type": "module",
   "main": "./dist/index.js",
@@ -23,9 +23,6 @@
   "license": "MIT",
   "bugs": {
     "url": "https://github.com/graphile-contrib/pg-relation-not-null/issues"
-  },
-  "dependencies": {
-    "pg-introspection": "^2.0.0-aardvark.next-20261126000638"
   },
   "peerDependencies": {
     "postgraphile": "^5.3.0-aardvark.next-20261126000638"

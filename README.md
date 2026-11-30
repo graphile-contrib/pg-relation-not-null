@@ -35,12 +35,19 @@ export default {
 }
 ```
 
-The plugin takes no options and knows no other plugin. It reads PostGraphile's
-introspection results, gathered as the role the schema is built under (the service's
-`pgSettingsForIntrospection` included), and decides each relation in
-`PgRelationsPlugin`'s `pgRelations_relation` hook, which runs after every
+The plugin takes no options and knows no other plugin. It runs no query of its own:
+it reads PostGraphile's introspection results, gathered as the role the schema is
+built under (the service's `pgSettingsForIntrospection` included), and decides each
+relation in `PgRelationsPlugin`'s `pgRelations_relation` hook, which runs after every
 introspection hook — so after every smart tag, and every tag another plugin declares
-in the introspection, is in place. It needs no ordering.
+in the introspection, is in place. It decides from the relation's own constraint and
+the keys its `@backedBy` names, and tells a real foreign key from a declared one by
+its record (a real one's id is a `pg_constraint` oid), so it needs no ordering. Under
+the multipass introspection (`pgMultipassIntrospection`) it adds a policy that
+fetches every foreign key a `@backedBy` names, with its tables, wherever they live.
+
+It needs PostGraphile 5.3.0 or later; until 5.3.0 is released, the peer dependency is
+the 5.3.0 snapshot (`5.3.0-aardvark.next-20261126000638`).
 
 The answer is written where a `|@notNull` tail of a `@foreignKey` smart tag lands,
 `relation.extensions.tags.notNull`: a relation the plugin proves publishes exactly
@@ -63,11 +70,19 @@ non-nullness, never removes it.
    referencing row without its target. The referencing relation is not a
    materialized view, whose stored row outlives the row its key referenced.
 3. **The target hides no row from the role.** The target is a table (`relkind` `r`
-   or `p`) and row-level security is not active on it for the role: row security is
-   off on it, or the role bypasses it (`BYPASSRLS`, or it owns the table and row
-   security is not forced).
-4. **The role may read the target.** The role holds `SELECT` on every referenced
-   column, at table level or on the column itself.
+   or `p`) and row-level security is not active on it for the role, as
+   `row_security_active` answers: row security is off on it, or the role bypasses it
+   (it is a superuser or `BYPASSRLS` by its own attributes, or it has the owner's
+   privileges and row security is not forced). The role has the owner's privileges
+   when it is the owner or reaches it through memberships that all inherit — by each
+   grant's `inherit_option` from PostgreSQL 16, by the member's `rolinherit` before.
+4. **The role may read the target.** `has_column_privilege(…, 'SELECT')` holds for
+   every referenced column: the role is a superuser by its own attribute, or `SELECT`
+   on the table or on the column is granted to `PUBLIC` or to a role whose privileges
+   the role has, as above. Superuser is never inherited.
+
+Conditions 3 and 4 are PostgreSQL's own functions, computed from the introspected
+catalog rows by PostgreSQL's rules.
 
 ## `@backedBy`
 
@@ -116,5 +131,8 @@ human writing `@foreignKey` by hand may write it too.
 condition fails a relation on its own. `yarn test:lab` builds a schema on a database of
 its own, as a role that does not own it, without the plugin and with it, and compares
 each relation's published type: non-null in every proved case, unchanged in each
-unproved one. It needs a superuser connection (`PGHOST`, `PGPORT`, `PGUSER`), as it
-creates that role and the database; CI runs it against PostgreSQL 15 to 18.
+unproved one. Every build is made three ways — single-pass introspection, multipass
+introspection, and with the plugin ordered after `PgFakeConstraintsPlugin` — and all
+three must answer alike. It needs a superuser connection (`PGHOST`, `PGPORT`,
+`PGUSER`), as it creates its roles and the database; CI runs it against PostgreSQL 15
+to 18.
