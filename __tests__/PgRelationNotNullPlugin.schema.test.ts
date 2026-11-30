@@ -1,11 +1,15 @@
-// A real schema build: the catalog read as the role the schema is built under, the
-// declared keys `PgFakeConstraintsPlugin` turns into constraints, and the relation
-// fields `PgRelationsPlugin` publishes from them. The lab is built as a role that is
-// not its owner (the owner case is a table the role owns), once without the plugin
-// and once with it, and each relation's published type is compared. That build needs
-// a live PostgreSQL, so this file is run by `yarn test:lab` in the CI `lab` job
-// (PostgreSQL 15-18) and is not part of `yarn test`: a job without a server would
-// otherwise report a skipped test, which is not a green result.
+// A real schema build: the introspection gathered as the role the schema is built
+// under, the declared keys `PgFakeConstraintsPlugin` turns into constraints, and the
+// relation fields `PgRelationsPlugin` publishes from them. The lab is built as a role
+// that is not its owner (the owner cases are tables the role owns, directly or through
+// a role it inherits), without the plugin and with it, and each relation's published
+// type is compared. Every build is made three ways: single-pass introspection,
+// multipass introspection (`pgMultipassIntrospection`), and single-pass with the
+// plugin ordered after `PgFakeConstraintsPlugin`, so neither the introspection mode
+// nor the hook order changes an answer. That build needs a live PostgreSQL, so this
+// file is run by `yarn test:lab` in the CI `lab` job (PostgreSQL 15-18) and is not
+// part of `yarn test`: a job without a server would otherwise report a skipped test,
+// which is not a green result.
 
 import assert from 'node:assert/strict'
 import process from 'node:process'
@@ -20,8 +24,17 @@ import { PgRelationNotNullPlugin } from '../src/PgRelationNotNullPlugin/index.ts
 
 const DATABASE = 'pg_relation_not_null_lab'
 const S = 'lab'
+// A schema PostGraphile does not expose: only `@backedBy` reaches into it.
+const BASE = 'lab_base'
 // Not `pg_…`: PostgreSQL reserves that prefix for its own roles.
 const READER = 'relation_not_null_reader'
+// A role the reader is a member of and inherits.
+const TEAM = 'relation_not_null_team'
+// A role the reader is a member of without inheriting it (PostgreSQL 16+).
+const KEEPER = 'relation_not_null_keeper'
+// A superuser role the reader is a member of: superuser is never inherited.
+const ROOT = 'relation_not_null_root'
+const ROLES = [READER, TEAM, KEEPER, ROOT]
 
 // A view's declared key, its key column declared non-null, and the `@backedBy` tail
 // under test.
@@ -36,6 +49,7 @@ comment on column ${S}.${name}.currency_id is E'@notNull';
 /** `NOT ENFORCED` foreign keys exist from PostgreSQL 18. */
 const fixture = (notEnforced: boolean): string => `
 create schema ${S};
+create schema ${BASE};
 grant usage on schema ${S} to ${READER};
 
 create table ${S}.currency (id int primary key, code text not null);
@@ -53,8 +67,24 @@ alter table ${S}.forced enable row level security;
 alter table ${S}.forced force row level security;
 create policy forced_some on ${S}.forced for select using (id > 0);
 alter table ${S}.forced owner to ${READER};
+-- Row security on, the table owned by a role the role inherits, not forced: nothing
+-- hidden.
+create table ${S}.team_owned (id int primary key);
+alter table ${S}.team_owned enable row level security;
+create policy team_owned_some on ${S}.team_owned for select using (id > 0);
+alter table ${S}.team_owned owner to ${TEAM};
+-- Row security on, the table owned by a role the role is a member of without
+-- inheriting it (PostgreSQL 16+; on an earlier major the role is not a member):
+-- the owner's exemption does not reach the role, so a row may be hidden.
+create table ${S}.kept (id int primary key);
+alter table ${S}.kept enable row level security;
+create policy kept_some on ${S}.kept for select using (id > 0);
+alter table ${S}.kept owner to ${KEEPER};
 -- The role reads the row but not its key column.
 create table ${S}.keyless (id int primary key, label text);
+-- The role holds no grant on it; it is a member of a superuser role, which grants
+-- nothing, since superuser is never inherited.
+create table ${S}.rooted (id int primary key);
 -- Keys whose target the constraint does not guarantee at every read.
 create table ${S}.unchecked (id int primary key);
 create table ${S}.deferred (id int primary key);
@@ -67,7 +97,10 @@ create table ${S}.item (
   secret_id int not null references ${S}.secret (id),
   owned_id int not null references ${S}.owned (id),
   forced_id int not null references ${S}.forced (id),
+  team_owned_id int not null references ${S}.team_owned (id),
+  kept_id int not null references ${S}.kept (id),
   keyless_id int not null references ${S}.keyless (id),
+  rooted_id int not null references ${S}.rooted (id),
   unchecked_id int not null,
   deferred_id int not null references ${S}.deferred (id) deferrable initially immediate,
   unenforced_id int not null${notEnforced ? ` references ${S}.unenforced (id) not enforced` : ''},
@@ -92,6 +125,13 @@ ${declaredView('unbacked_view', 'item', null)}
 ${declaredView('stale_view', 'item', `${S}.item.item_gone_fkey`)}
 ${declaredView('mismatched_view', 'item', `${S}.item.item_secret_id_fkey`)}
 ${declaredView('unvalidated_view', 'draft_price', `${S}.draft_price.draft_price_currency_id_fkey`)}
+
+-- A view over a table in a schema PostGraphile does not expose, backed by that table's
+-- real foreign key.
+create table ${BASE}.tx (id int primary key, currency_id int not null references ${S}.currency (id));
+create view ${S}.cross_schema_view as select id, currency_id from ${BASE}.tx;
+comment on view ${S}.cross_schema_view is E'@primaryKey id\\n@foreignKey (currency_id) references ${S}.currency (id)|@backedBy ${BASE}.tx.tx_currency_id_fkey';
+comment on column ${S}.cross_schema_view.currency_id is E'@notNull';
 
 -- One key per branch: every named key must hold.
 create view ${S}.union_view as
@@ -133,6 +173,7 @@ create table ${S}.car (
 grant select on all tables in schema ${S} to ${READER};
 revoke select on ${S}.keyless from ${READER};
 grant select (label) on ${S}.keyless to ${READER};
+revoke select on ${S}.rooted from ${READER};
 `
 
 interface Case {
@@ -156,6 +197,34 @@ const CASES: Case[] = [
     type: 'Item',
     field: 'ownedByOwnedId',
     target: 'Owned',
+    proven: true
+  },
+  {
+    name: 'the role owns the target through a role it inherits',
+    type: 'Item',
+    field: 'teamOwnedByTeamOwnedId',
+    target: 'TeamOwned',
+    proven: true
+  },
+  {
+    name: 'the role is a member of the target owner without inheriting it',
+    type: 'Item',
+    field: 'keptByKeptId',
+    target: 'Kept',
+    proven: false
+  },
+  {
+    name: 'the role may read the target only through a superuser role it is a member of',
+    type: 'Item',
+    field: 'rootedByRootedId',
+    target: 'Rooted',
+    proven: false
+  },
+  {
+    name: '@backedBy naming a foreign key in a schema PostGraphile does not expose',
+    type: 'CrossSchemaView',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
     proven: true
   },
   {
@@ -330,13 +399,23 @@ test('a forward relation is non-null exactly where the catalog proves its target
   let pool: pg.Pool | undefined
   try {
     await admin.query(`DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`)
-    await admin.query(`DROP ROLE IF EXISTS ${READER}`)
+    for (const role of ROLES) await admin.query(`DROP ROLE IF EXISTS ${role}`)
     await admin.query(`CREATE ROLE ${READER} NOLOGIN`)
-    await admin.query(`CREATE DATABASE ${DATABASE}`)
+    await admin.query(`CREATE ROLE ${TEAM} NOLOGIN`)
+    await admin.query(`CREATE ROLE ${KEEPER} NOLOGIN`)
+    await admin.query(`CREATE ROLE ${ROOT} NOLOGIN SUPERUSER`)
+    await admin.query(`GRANT ${TEAM} TO ${READER}`)
+    await admin.query(`GRANT ${ROOT} TO ${READER}`)
     const { rows } = await admin.query<{ version: number }>(
       "select current_setting('server_version_num')::int as version"
     )
-    const notEnforced = (rows[0]?.version ?? 0) >= 180000
+    const version = rows[0]?.version ?? 0
+    const notEnforced = version >= 180000
+    // A membership that does not inherit exists per grant from PostgreSQL 16.
+    if (version >= 160000) {
+      await admin.query(`GRANT ${KEEPER} TO ${READER} WITH INHERIT FALSE`)
+    }
+    await admin.query(`CREATE DATABASE ${DATABASE}`)
     const lab = new pg.Client({ connectionString: labUrl })
     await lab.connect()
     try {
@@ -346,32 +425,31 @@ test('a forward relation is non-null exactly where the catalog proves its target
     }
 
     pool = new pg.Pool({ connectionString: labUrl })
-    const build = async (withPlugin: boolean): Promise<GraphQLSchema> => {
+    const build = async (
+      plugins: GraphileConfig.Plugin[],
+      multipass: boolean
+    ): Promise<GraphQLSchema> => {
       const { schema } = await makeSchema({
         extends: [PostGraphileAmberPreset],
-        plugins: withPlugin ? [PgRelationNotNullPlugin()] : [],
+        plugins,
+        gather: { pgMultipassIntrospection: multipass },
         pgServices: [
           makePgService({ pool, schemas: [S], pgSettingsForIntrospection: { role: READER } })
         ]
       })
       return schema
     }
-    const without = await build(false)
-    const withPlugin = await build(true)
-
-    for (const relation of notEnforced ? [...CASES, NOT_ENFORCED_CASE] : CASES) {
-      assert.equal(
-        fieldType(without, relation.type, relation.field),
-        relation.target,
-        `without the plugin, ${relation.name} is nullable`
-      )
-      assert.equal(
-        fieldType(withPlugin, relation.type, relation.field),
-        relation.proven ? `${relation.target}!` : relation.target,
-        `with the plugin, ${relation.name}`
-      )
+    // The plugin as any preset may order it: its answers must not depend on whether
+    // the declared keys are already in the introspection when its hooks run.
+    const afterFakeConstraints: GraphileConfig.Plugin = {
+      ...PgRelationNotNullPlugin(),
+      after: ['PgFakeConstraintsPlugin']
     }
-
+    const builds = [
+      { mode: 'single-pass', multipass: false, plugin: PgRelationNotNullPlugin() },
+      { mode: 'multipass', multipass: true, plugin: PgRelationNotNullPlugin() },
+      { mode: 'after PgFakeConstraintsPlugin', multipass: false, plugin: afterFakeConstraints }
+    ]
     // A backward relation is never touched: the referenced table's fields keep their
     // types.
     const fieldTypes = (schema: GraphQLSchema): Record<string, string> =>
@@ -380,16 +458,36 @@ test('a forward relation is non-null exactly where the catalog proves its target
           ([name, field]) => [name, String(field.type)]
         )
       )
-    assert.ok(
-      Object.keys(fieldTypes(without)).length > 2,
-      'Currency publishes its backward relations'
-    )
-    assert.deepEqual(fieldTypes(withPlugin), fieldTypes(without))
+
+    // Every wrong answer of every build, so one run names them all.
+    const wrong: string[] = []
+    for (const { mode, multipass, plugin } of builds) {
+      const without = await build([], multipass)
+      const withPlugin = await build([plugin], multipass)
+      for (const relation of notEnforced ? [...CASES, NOT_ENFORCED_CASE] : CASES) {
+        const before = fieldType(without, relation.type, relation.field)
+        if (before !== relation.target) {
+          wrong.push(`${mode}: without the plugin, ${relation.name}: ${before}`)
+        }
+        const after = fieldType(withPlugin, relation.type, relation.field)
+        if (after !== (relation.proven ? `${relation.target}!` : relation.target)) {
+          wrong.push(`${mode}: with the plugin, ${relation.name}: ${after}`)
+        }
+      }
+      assert.ok(
+        Object.keys(fieldTypes(without)).length > 2,
+        `${mode}: Currency publishes its backward relations`
+      )
+      assert.deepEqual(fieldTypes(withPlugin), fieldTypes(without), mode)
+    }
+    assert.deepEqual(wrong, [])
   } finally {
     await pool?.end()
     await backendsGone(admin, DATABASE)
     await admin.query(`DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`).catch(() => undefined)
-    await admin.query(`DROP ROLE IF EXISTS ${READER}`).catch(() => undefined)
+    for (const role of ROLES) {
+      await admin.query(`DROP ROLE IF EXISTS ${role}`).catch(() => undefined)
+    }
     await admin.end()
   }
 })
