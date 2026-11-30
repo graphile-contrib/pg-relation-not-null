@@ -1,6 +1,6 @@
 {
   "name": "@graphile-contrib/pg-relation-not-null",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Publish PostGraphile forward relations non-null where the PostgreSQL catalog proves the target row exists.",
   "type": "module",
   "main": "./dist/index.js",
@@ -24,13 +24,16 @@
   "bugs": {
     "url": "https://github.com/graphile-contrib/pg-relation-not-null/issues"
   },
+  "peerDependencies": {
+    "postgraphile": "^5.3.0-aardvark.next-20261126000638"
+  },
   "devDependencies": {
     "@tsconfig/node-ts": "^23.6.4",
     "@tsconfig/node22": "^22.0.6",
     "@types/node": "^22.10.2",
     "@types/pg": "^8.23.1",
     "pg": "^8.16.3",
-    "postgraphile": "^5.1.4",
+    "postgraphile": "^5.3.0-aardvark.next-20261126000638",
     "prettier": "^3.9.6",
     "typescript": "^5.5.4"
   },

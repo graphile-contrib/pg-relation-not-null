@@ -17,24 +17,24 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@dataplan/pg@npm:^1.2.1":
-  version: 1.2.1
-  resolution: "@dataplan/pg@npm:1.2.1"
+"@dataplan/pg@npm:^1.3.0-aardvark.next-20261126000638":
+  version: 1.3.0-aardvark.next-20261126000638
+  resolution: "@dataplan/pg@npm:1.3.0-aardvark.next-20261126000638"
   dependencies:
     "@dataplan/json": "npm:^1.0.2"
     "@graphile/lru": "npm:^5.0.1"
-    "@types/node": "npm:^22.19.1"
+    "@types/node": "npm:22.x || 24.x || 26.x"
     chalk: "npm:^4.1.2"
     debug: "npm:^4.4.3"
     eventemitter3: "npm:^5.0.1"
-    grafast: "npm:^1.2.0"
+    grafast: "npm:^1.3.0-aardvark.next-20261126000638"
     pg-sql2: "npm:^5.0.2"
     postgres-array: "npm:~3.0.4"
     postgres-range: "npm:^1.1.4"
     tslib: "npm:^2.8.1"
   peerDependencies:
     "@dataplan/json": ^1.0.2
-    grafast: ^1.2.0
+    grafast: ^1.3.0-aardvark.next-20261126000638
     graphile-config: ^1.0.0-rc.5
     graphql: ^16.9.0
     pg: ^8.7.1
@@ -42,7 +42,7 @@ __metadata:
   peerDependenciesMeta:
     pg:
       optional: true
-  checksum: 10/78d46f296a64d124acc5c9b763c8c572f97c42d8edfad81858403db98d0cb0cb0de45324f09b87b62c526d508db32979a4377bc8da98afdc6004d399a8525bd9
+  checksum: 10/94684365f85a369a7b1bde44558c82f397a9205bd55cc067578bd4b1ac36e81efe56bdf10ce0400b5be663b7e17a6f8cd8007b2dc73c0f21ca0279b392074f93
   languageName: node
   linkType: hard
 
@@ -123,9 +123,11 @@ __metadata:
     "@types/node": "npm:^22.10.2"
     "@types/pg": "npm:^8.23.1"
     pg: "npm:^8.16.3"
-    postgraphile: "npm:^5.1.4"
+    postgraphile: "npm:^5.3.0-aardvark.next-20261126000638"
     prettier: "npm:^3.9.6"
     typescript: "npm:^5.5.4"
+  peerDependencies:
+    postgraphile: ^5.3.0-aardvark.next-20261126000638
   languageName: unknown
   linkType: soft
 
@@ -901,7 +903,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@types/node@npm:*":
+"@types/node@npm:*, @types/node@npm:22.x || 24.x || 26.x":
   version: 26.6.6
   resolution: "@types/node@npm:26.6.6"
   dependencies:
@@ -910,7 +912,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@types/node@npm:^22.10.2, @types/node@npm:^22.19.1":
+"@types/node@npm:^22.10.2":
   version: 22.20.5
   resolution: "@types/node@npm:22.20.5"
   dependencies:
@@ -1154,9 +1156,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"grafast@npm:^1.2.0":
-  version: 1.2.0
-  resolution: "grafast@npm:1.2.0"
+"grafast@npm:^1.3.0-aardvark.next-20261126000638":
+  version: 1.3.0-aardvark.next-20261126000638
+  resolution: "grafast@npm:1.3.0-aardvark.next-20261126000638"
   dependencies:
     "@graphile/lru": "npm:^5.0.1"
     chalk: "npm:^4.1.2"
@@ -1172,7 +1174,7 @@ __metadata:
   peerDependenciesMeta:
     "@envelop/core":
       optional: true
-  checksum: 10/f8bdab8c19f2ffff6d9217850a568f47b96a2b8b890f8b49864c4c8347b02e27b6ec4a63812f94f62a0c852374c6fdf59274e157534da274ac441b8dc703cde4
+  checksum: 10/51d2ac5c6e3ad4b7843def678000d4fe2e4f13b48acf30c75d54406d6ba82e903f6d28966f4f89a9604dc7814ece6055b5ee3e0c7b9daa081df75da153083a3e
   languageName: node
   linkType: hard
 
@@ -1211,21 +1213,21 @@ __metadata:
   languageName: node
   linkType: hard
 
-"graphile-build-pg@npm:^5.2.0":
-  version: 5.2.1
-  resolution: "graphile-build-pg@npm:5.2.1"
+"graphile-build-pg@npm:^5.3.0-aardvark.next-20261126000638":
+  version: 5.3.0-aardvark.next-20261126000638
+  resolution: "graphile-build-pg@npm:5.3.0-aardvark.next-20261126000638"
   dependencies:
-    "@types/node": "npm:^22.19.1"
+    "@types/node": "npm:22.x || 24.x || 26.x"
     debug: "npm:^4.4.3"
     graphile-config: "npm:^1.1.2"
     jsonwebtoken: "npm:^9.0.2"
-    pg-introspection: "npm:^1.0.2"
+    pg-introspection: "npm:^2.0.0-aardvark.next-20261126000638"
     pg-sql2: "npm:^5.0.2"
     tslib: "npm:^2.8.1"
   peerDependencies:
-    "@dataplan/pg": ^1.0.0-rc.7
-    grafast: ^1.0.0-rc.8
-    graphile-build: ^5.0.0-rc.5
+    "@dataplan/pg": 1.3.0-aardvark.next-20261126000638
+    grafast: 1.3.0-aardvark.next-20261126000638
+    graphile-build: 5.2.1-aardvark.next-20261126000638
     graphile-config: ^1.0.0-rc.5
     graphql: ^16.9.0
     pg: ^8.7.1
@@ -1234,15 +1236,15 @@ __metadata:
   peerDependenciesMeta:
     pg:
       optional: true
-  checksum: 10/f5cd1db221f1617773315431f7a8fcd073e97280ed9d0e2ee7115170d36144ab1d72eefad7f10c34dc922e4db773a471b394e533e5629b7a87df2163a42f92a1
+  checksum: 10/fb786eb2ae7073137444a80288146ed563ed639f7de7ccf487fafe78b523d88d9cf810673489c99c66eb0df6e3c570ac1e676fca8be451a9090fbf6479b378b5
   languageName: node
   linkType: hard
 
-"graphile-build@npm:^5.2.0":
-  version: 5.2.0
-  resolution: "graphile-build@npm:5.2.0"
+"graphile-build@npm:^5.2.1-aardvark.next-20261126000638":
+  version: 5.2.1-aardvark.next-20261126000638
+  resolution: "graphile-build@npm:5.2.1-aardvark.next-20261126000638"
   dependencies:
-    "@types/node": "npm:^22.19.1"
+    "@types/node": "npm:22.x || 24.x || 26.x"
     "@types/pluralize": "npm:^0.0.33"
     "@types/semver": "npm:^7.7.1"
     chalk: "npm:^4.1.2"
@@ -1256,10 +1258,10 @@ __metadata:
     transliteration: "npm:^2.3.5"
     tslib: "npm:^2.8.1"
   peerDependencies:
-    grafast: ^1.0.0-rc.8
+    grafast: 1.3.0-aardvark.next-20261126000638
     graphile-config: ^1.0.0-rc.5
     graphql: ^16.9.0
-  checksum: 10/6e30d75299934a4210a5bc71be190f34cdb184912bf25b9818b0657047dd674d7e42fd96b613b102177926f0d6b7a5760a6290a6a724bb18406b5b13e4ed2165
+  checksum: 10/53d8918346ab346cd33c042ae225497fdf9b0523a73897dfd5407feceed417754771b25efdc264d7aed7c3c6310bc599200bc585f7d695635ff3be32ac3b57cf
   languageName: node
   linkType: hard
 
@@ -1277,25 +1279,25 @@ __metadata:
   languageName: node
   linkType: hard
 
-"graphile-utils@npm:^5.1.0":
-  version: 5.1.0
-  resolution: "graphile-utils@npm:5.1.0"
+"graphile-utils@npm:^5.2.0-aardvark.next-20261126000638":
+  version: 5.2.0-aardvark.next-20261126000638
+  resolution: "graphile-utils@npm:5.2.0-aardvark.next-20261126000638"
   dependencies:
     debug: "npm:^4.4.3"
     json5: "npm:^2.2.3"
     tslib: "npm:^2.8.1"
   peerDependencies:
-    "@dataplan/pg": ^1.0.0-rc.7
-    grafast: ^1.0.0-rc.8
-    graphile-build: ^5.0.0-rc.5
-    graphile-build-pg: ^5.0.0-rc.7
+    "@dataplan/pg": 1.3.0-aardvark.next-20261126000638
+    grafast: 1.3.0-aardvark.next-20261126000638
+    graphile-build: 5.2.1-aardvark.next-20261126000638
+    graphile-build-pg: 5.3.0-aardvark.next-20261126000638
     graphile-config: ^1.0.0-rc.5
     graphql: ^16.9.0
     tamedevil: ^0.1.0-rc.5
   peerDependenciesMeta:
     graphile-build-pg:
       optional: true
-  checksum: 10/0fbfd4ca803b02a24fc90130e8ad06b47bca272a6639bef90f0dc3c4b7929a6b884e408d0843ce49dabbc8fcdc533f0a5955be6a67b3d0c88c8659376e8a592e
+  checksum: 10/679e5dcce9562e9386f275047e168826d97d84027f68732b4b607990e7f3d890c0efd225a484c64aeb2c6dbe28219d643bd8437e020268001de1f643dc1fdebb
   languageName: node
   linkType: hard
 
@@ -1645,12 +1647,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"pg-introspection@npm:^1.0.2":
-  version: 1.0.2
-  resolution: "pg-introspection@npm:1.0.2"
+"pg-introspection@npm:^2.0.0-aardvark.next-20261126000638":
+  version: 2.0.0-aardvark.next-20261126000638
+  resolution: "pg-introspection@npm:2.0.0-aardvark.next-20261126000638"
   dependencies:
     tslib: "npm:^2.8.1"
-  checksum: 10/ab948c5bdd982f1effd3273c4a5d601249ed701168326b91cb7b5c722caf05d7be7bed86ad185c7b910edc596bfd8474ac85927d014c17ea9bcc7ae3d96b99d1
+  checksum: 10/d75921e6d2b8d6b2191f043ffb1c6c241c07973857512f9d3c41f11167b5884bc87294555d0fdece9bc4c806173b7d047deac1f112300e900c7fb041080552c2
   languageName: node
   linkType: hard
 
@@ -1738,22 +1740,22 @@ __metadata:
   languageName: node
   linkType: hard
 
-"postgraphile@npm:^5.1.4":
-  version: 5.2.1
-  resolution: "postgraphile@npm:5.2.1"
+"postgraphile@npm:^5.3.0-aardvark.next-20261126000638":
+  version: 5.3.0-aardvark.next-20261126000638
+  resolution: "postgraphile@npm:5.3.0-aardvark.next-20261126000638"
   dependencies:
     "@dataplan/json": "npm:^1.0.2"
-    "@dataplan/pg": "npm:^1.2.1"
+    "@dataplan/pg": "npm:^1.3.0-aardvark.next-20261126000638"
     "@graphile/lru": "npm:^5.0.1"
-    "@types/node": "npm:^22.19.1"
+    "@types/node": "npm:22.x || 24.x || 26.x"
     "@types/pg": "npm:^8.15.6"
     debug: "npm:^4.4.3"
-    grafast: "npm:^1.2.0"
+    grafast: "npm:^1.3.0-aardvark.next-20261126000638"
     grafserv: "npm:^1.0.3"
-    graphile-build: "npm:^5.2.0"
-    graphile-build-pg: "npm:^5.2.0"
+    graphile-build: "npm:^5.2.1-aardvark.next-20261126000638"
+    graphile-build-pg: "npm:^5.3.0-aardvark.next-20261126000638"
     graphile-config: "npm:^1.1.2"
-    graphile-utils: "npm:^5.1.0"
+    graphile-utils: "npm:^5.2.0-aardvark.next-20261126000638"
     graphql: "npm:^16.9.0"
     iterall: "npm:^1.3.0"
     jsonwebtoken: "npm:^9.0.2"
@@ -1764,12 +1766,12 @@ __metadata:
     ws: "npm:^8.21.1"
   peerDependencies:
     "@dataplan/json": ^1.0.2
-    "@dataplan/pg": ^1.2.1
+    "@dataplan/pg": ^1.3.0-aardvark.next-20261126000638
     "@envelop/core": ^5.0.0
-    grafast: ^1.2.0
+    grafast: ^1.3.0-aardvark.next-20261126000638
     grafserv: ^1.0.3
-    graphile-build: ^5.2.0
-    graphile-build-pg: ^5.2.0
+    graphile-build: ^5.2.1-aardvark.next-20261126000638
+    graphile-build-pg: ^5.3.0-aardvark.next-20261126000638
     graphile-config: ^1.1.2
     graphql: ^16.9.0
     pg: ^8.7.1
@@ -1780,7 +1782,7 @@ __metadata:
       optional: true
   bin:
     postgraphile: dist/cli-run.js
-  checksum: 10/356c999586a4786749e1c86597bc43bf95de26beba772025ddcffe87e4df113459f5c402552ecdc283bd73129b2b743464aa66e2dc9fbdcbd6514fb8fdb1228c
+  checksum: 10/4747ac0042b5324e2e38eb84e0166f3e66c0f4a1b4f701caedfbb966b412b3001da29e4938be2cff6bedec19dd24688835f3e60bae00c7173306712e8c7ca909
   languageName: node
   linkType: hard
 

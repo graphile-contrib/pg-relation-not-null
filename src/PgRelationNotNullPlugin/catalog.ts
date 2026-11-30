@@ -1,6 +1,28 @@
-// What the catalog says about every real foreign key, read once per service on
-// the connection the schema is built under, so `current_user` is the role the
-// schema is published for.
+// What PostGraphile's introspection says about the real foreign keys one relation
+// rests on, gathered as the role the schema is built under, so its `current_user`
+// is the role the schema is published for. The introspection holds `pg_constraint`,
+// `pg_class`, `pg_attribute`, `pg_roles`, `pg_auth_members` and the ACLs; nothing
+// here runs a statement of its own. Under the opt-in multipass introspection the
+// keys a `@backedBy` names are fetched by the policy in `policy.ts`.
+//
+// Whether row security is active for the role and whether the role may read a
+// column are PostgreSQL's own answers (`row_security_active`, `has_column_privilege`),
+// computed here from the same catalog rows by PostgreSQL's rules, not by
+// pg-introspection's `expandRoles`/`resolvePermissions`: those follow a membership
+// by the member's `rolinherit` alone (PostgreSQL 16 decides per grant, by
+// `pg_auth_members.inherit_option`) and treat a member of a superuser role as a
+// superuser (superuser is never inherited), so they could prove a relation whose
+// target row the role cannot see.
+
+import type {
+  AclObject,
+  Introspection,
+  PgAttribute,
+  PgClass,
+  PgConstraint,
+  PgRoles
+} from 'postgraphile/graphile-build-pg/pg-introspection'
+import { backedByNames } from './rule.ts'
 
 /** One real foreign key (`pg_constraint.contype = 'f'`) and the facts the rule reads. */
 export interface ForeignKeyFacts {
@@ -22,51 +44,160 @@ export interface ForeignKeyFacts {
   targetIsTable: boolean
   /** `row_security_active` on the referenced table, for this role. */
   targetRowSecurityActive: boolean
-  /** The role may `SELECT` every referenced column. */
+  /** `has_column_privilege(…, 'SELECT')` on every referenced column, for this role. */
   targetColumnsReadable: boolean
 }
 
-// `conenforced` exists from PostgreSQL 18; read through `to_jsonb` so an earlier
-// major, where every foreign key is enforced, answers `true`.
-export const FOREIGN_KEY_FACTS = `
-select c.oid::text as id,
-       n.nspname as schema,
-       r.relname as relation,
-       c.conname as constraint_name,
-       fn.nspname as foreign_schema,
-       fr.relname as foreign_relation,
-       array(select a.attname::text
-             from unnest(c.confkey) with ordinality as k(attnum, position)
-                  join pg_catalog.pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.attnum
-             order by k.position) as foreign_columns,
-       c.convalidated
-         and coalesce((to_jsonb(c) ->> 'conenforced')::boolean, true)
-         and not c.condeferrable as guarantees_target,
-       fr.relkind in ('r', 'p') as target_is_table,
-       pg_catalog.row_security_active(c.confrelid) as target_row_security_active,
-       (select bool_and(pg_catalog.has_column_privilege(c.confrelid, a.attnum, 'SELECT'))
-        from pg_catalog.pg_attribute a
-        where a.attrelid = c.confrelid and a.attnum = any (c.confkey)) as target_columns_readable
-from pg_catalog.pg_constraint c
-     join pg_catalog.pg_class r on r.oid = c.conrelid
-     join pg_catalog.pg_namespace n on n.oid = r.relnamespace
-     join pg_catalog.pg_class fr on fr.oid = c.confrelid
-     join pg_catalog.pg_namespace fn on fn.oid = fr.relnamespace
-where c.contype = 'f'
-`
+/**
+ * A foreign key the catalog holds: its `_id` is a `pg_constraint` oid. A key a smart
+ * tag declares (`PgFakeConstraintsPlugin`) has a made-up `_id` and is never real,
+ * whenever it was added to the introspection.
+ */
+function isRealForeignKey(constraint: PgConstraint): boolean {
+  return constraint.contype === 'f' && /^[1-9][0-9]*$/.test(constraint._id)
+}
 
-export function foreignKeyFactsOf(row: Record<string, unknown>): ForeignKeyFacts {
-  return {
-    id: String(row['id']),
-    schema: String(row['schema']),
-    relation: String(row['relation']),
-    constraintName: String(row['constraint_name']),
-    foreignSchema: String(row['foreign_schema']),
-    foreignRelation: String(row['foreign_relation']),
-    foreignColumns: (row['foreign_columns'] as string[]).map(String),
-    guaranteesTarget: row['guarantees_target'] === true,
-    targetIsTable: row['target_is_table'] === true,
-    targetRowSecurityActive: row['target_row_security_active'] !== false,
-    targetColumnsReadable: row['target_columns_readable'] === true
+/** The server's major version, from `version()` as the introspection records it. */
+function majorVersion(introspection: Introspection): number {
+  const match = /PostgreSQL (\d+)/.exec(introspection.pg_version)
+  return match ? Number(match[1]) : 0
+}
+
+/**
+ * `has_privs_of_role(role, other)`: the role is `other`, is a superuser by its own
+ * attribute, or reaches `other` through memberships that all inherit. From
+ * PostgreSQL 16 a membership inherits by its own `inherit_option`; before, by the
+ * member's `rolinherit`. The database owner is implicitly a member of
+ * `pg_database_owner`, inheriting from 16 on and by its `rolinherit` before.
+ */
+function hasPrivsOfRole(introspection: Introspection, role: PgRoles, otherId: string): boolean {
+  if (role.rolsuper === true) return true
+  const perGrant = majorVersion(introspection) >= 16
+  const databaseOwner = introspection.database?.datdba
+  const databaseOwnerRole = introspection.roles.find((r) => r.rolname === 'pg_database_owner')
+  const seen = new Set<string>([role._id])
+  const pending = [role._id]
+  for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+    if (id === otherId) return true
+    const memberInherits = introspection.getRoles({ id })?.rolinherit !== false
+    const granted = introspection.auth_members
+      .filter(
+        (membership) =>
+          membership.member === id &&
+          (perGrant ? membership.inherit_option === true : memberInherits)
+      )
+      .map((membership) => membership.roleid)
+    if (id === databaseOwner && databaseOwnerRole !== undefined && (perGrant || memberInherits)) {
+      granted.push(databaseOwnerRole._id)
+    }
+    for (const next of granted) {
+      if (!seen.has(next)) {
+        seen.add(next)
+        pending.push(next)
+      }
+    }
   }
+  return false
+}
+
+/**
+ * `row_security_active(target)`: row security is on, the role is neither a
+ * superuser nor `BYPASSRLS` by its own attributes, and it does not have the owner's
+ * privileges outside forced row security.
+ */
+function rowSecurityActive(introspection: Introspection, target: PgClass, role: PgRoles): boolean {
+  if (target.relrowsecurity !== true) return false
+  if (role.rolsuper === true || role.rolbypassrls === true) return false
+  if (target.relforcerowsecurity === true) return true
+  return !hasPrivsOfRole(introspection, role, target.relowner)
+}
+
+/**
+ * `has_column_privilege(target, column, 'SELECT')` for every referenced column: the
+ * role is a superuser by its own attribute, or the table's ACL or the column's grants
+ * `SELECT` to `PUBLIC` or to a role whose privileges the role has.
+ */
+function columnsReadable(
+  introspection: Introspection,
+  target: PgClass,
+  columns: readonly PgAttribute[],
+  role: PgRoles
+): boolean {
+  if (role.rolsuper === true) return true
+  const grantsSelect = (acl: readonly AclObject[]): boolean =>
+    acl.some((entry) => {
+      if (!entry.select) return false
+      if (entry.role === 'public') return true
+      const grantee = introspection.roles.find((r) => r.rolname === entry.role)
+      return grantee !== undefined && hasPrivsOfRole(introspection, role, grantee._id)
+    })
+  if (grantsSelect(target.getACL())) return true
+  return columns.every((column) => grantsSelect(column.getACL()))
+}
+
+/** The facts of one real foreign key, or `undefined` where the introspection does not hold it. */
+function foreignKeyFacts(
+  introspection: Introspection,
+  constraint: PgConstraint,
+  role: PgRoles
+): ForeignKeyFacts | undefined {
+  const source = constraint.getClass()
+  const target = constraint.getForeignClass()
+  if (!source || !target) return undefined
+  const schema = source.getNamespace()?.nspname
+  const foreignSchema = target.getNamespace()?.nspname
+  if (!schema || !foreignSchema) return undefined
+  const foreignAttributes = constraint.getForeignAttributes()
+  if (!foreignAttributes || foreignAttributes.length === 0) return undefined
+  return {
+    id: constraint._id,
+    schema,
+    relation: source.relname,
+    constraintName: constraint.conname,
+    foreignSchema,
+    foreignRelation: target.relname,
+    foreignColumns: foreignAttributes.map((attribute) => attribute.attname),
+    guaranteesTarget:
+      constraint.convalidated === true &&
+      // `conenforced` exists from PostgreSQL 18; an earlier major enforces every key.
+      constraint.conenforced !== false &&
+      constraint.condeferrable !== true,
+    targetIsTable: target.relkind === 'r' || target.relkind === 'p',
+    targetRowSecurityActive: rowSecurityActive(introspection, target, role),
+    targetColumnsReadable: columnsReadable(introspection, target, foreignAttributes, role)
+  }
+}
+
+/** The real foreign keys one `<schema>.<table>.<constraint>` name denotes. */
+function namedForeignKeys(introspection: Introspection, name: string): PgConstraint[] {
+  const parts = name.split('.')
+  if (parts.length !== 3) return []
+  const [schema, table, constraintName] = parts
+  const pgClass = introspection.getNamespace({ name: schema })?.getClass({ name: table })
+  return (pgClass?.getConstraints() ?? []).filter(
+    (constraint) => constraint.conname === constraintName && isRealForeignKey(constraint)
+  )
+}
+
+/**
+ * The facts of the real foreign keys a relation's constraint rests on: the
+ * constraint itself where it is real, else every real foreign key its `@backedBy`
+ * names. A key the introspection does not hold is left out; the rule then proves
+ * nothing through it.
+ */
+export function guarantorFacts(
+  introspection: Introspection,
+  constraint: PgConstraint
+): ForeignKeyFacts[] {
+  const role = introspection.getCurrentUser()
+  if (!role) return []
+  const keys = isRealForeignKey(constraint)
+    ? [constraint]
+    : backedByNames(constraint.getTags()['backedBy']).flatMap((name) =>
+        namedForeignKeys(introspection, name)
+      )
+  return keys.flatMap((key) => {
+    const facts = foreignKeyFacts(introspection, key, role)
+    return facts ? [facts] : []
+  })
 }
