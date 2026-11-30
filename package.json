@@ -1,0 +1,14 @@
+{
+  "name": "@graphile-contrib/pg-relation-not-null",
+  "version": "0.0.0",
+  "description": "Publish PostGraphile forward relations non-null where the PostgreSQL catalog proves the target row exists.",
+  "files": [],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/graphile-contrib/pg-relation-not-null.git"
+  },
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/graphile-contrib/pg-relation-not-null/issues"
+  }
+}
