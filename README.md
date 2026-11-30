@@ -35,8 +35,8 @@ export default {
 }
 ```
 
-The plugin takes no options and knows no other plugin. It reads the catalog at
-introspection, as the role the schema is built under (the service's
+The plugin takes no options and knows no other plugin. It reads PostGraphile's
+introspection results, gathered as the role the schema is built under (the service's
 `pgSettingsForIntrospection` included), and decides each relation in
 `PgRelationsPlugin`'s `pgRelations_relation` hook, which runs after every
 introspection hook — so after every smart tag, and every tag another plugin declares
@@ -63,11 +63,11 @@ non-nullness, never removes it.
    referencing row without its target. The referencing relation is not a
    materialized view, whose stored row outlives the row its key referenced.
 3. **The target hides no row from the role.** The target is a table (`relkind` `r`
-   or `p`) and `row_security_active(target)` is false for the role: row security is
+   or `p`) and row-level security is not active on it for the role: row security is
    off on it, or the role bypasses it (`BYPASSRLS`, or it owns the table and row
    security is not forced).
-4. **The role may read the target.** `has_column_privilege(target, column,
-'SELECT')` for every referenced column.
+4. **The role may read the target.** The role holds `SELECT` on every referenced
+   column, at table level or on the column itself.
 
 ## `@backedBy`
 

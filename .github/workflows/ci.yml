@@ -16,9 +16,9 @@ jobs:
       - run: yarn test
       - run: yarn prettier:check
 
-  # The rule reads the catalog (`pg_constraint`, `row_security_active`,
-  # `has_column_privilege`), whose columns differ between majors — `conenforced` exists
-  # from PostgreSQL 18 — so the schema build is run against every supported major.
+  # The rule reads the introspection's foreign keys (`pg_constraint`), whose columns
+  # differ between majors — `conenforced` exists from PostgreSQL 18 — so the schema
+  # build is run against every supported major.
   lab:
     runs-on: ubuntu-latest
     strategy:

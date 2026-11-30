@@ -24,13 +24,19 @@
   "bugs": {
     "url": "https://github.com/graphile-contrib/pg-relation-not-null/issues"
   },
+  "dependencies": {
+    "pg-introspection": "^2.0.0-aardvark.next-20261126000638"
+  },
+  "peerDependencies": {
+    "postgraphile": "^5.3.0-aardvark.next-20261126000638"
+  },
   "devDependencies": {
     "@tsconfig/node-ts": "^23.6.4",
     "@tsconfig/node22": "^22.0.6",
     "@types/node": "^22.10.2",
     "@types/pg": "^8.23.1",
     "pg": "^8.16.3",
-    "postgraphile": "^5.1.4",
+    "postgraphile": "^5.3.0-aardvark.next-20261126000638",
     "prettier": "^3.9.6",
     "typescript": "^5.5.4"
   },
