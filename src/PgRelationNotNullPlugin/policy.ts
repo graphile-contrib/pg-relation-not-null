@@ -10,6 +10,7 @@ import {
   defineIntrospectionPolicy,
   parseSmartComment
 } from 'postgraphile/graphile-build-pg/pg-introspection'
+import { calledFunctionIds } from './row-security.ts'
 import { backedByNames } from './rule.ts'
 
 declare global {
@@ -19,6 +20,8 @@ declare global {
       pgRelationNotNull_backedBy: true
       /** Fetched only to find a key a `@backedBy` names. */
       _pgRelationNotNull_backedBy: true
+      /** A function a row security policy calls, for its volatility. */
+      pgRelationNotNull_policyFunction: true
     }
   }
 }
@@ -68,6 +71,20 @@ export const backedByForeignKeys = defineIntrospectionPolicy({
       for (const attnum of key.confkey ?? []) {
         details.request('attributes', { attrelid: target._id, attnum }, KEEP)
       }
+    }
+  }
+})
+
+/**
+ * PostGraphile fetches the row security policies of every table it relates, but not the
+ * functions those call, which often live in a schema it does not expose.
+ */
+export const policyFunctions = defineIntrospectionPolicy({
+  name: 'PgRelationNotNullPlugin_policyFunctions',
+  entity: 'policies',
+  select(row, details) {
+    for (const id of calledFunctionIds(row.polqual ?? '')) {
+      details.request('procs', { _id: id }, ['pgRelationNotNull_policyFunction'])
     }
   }
 })

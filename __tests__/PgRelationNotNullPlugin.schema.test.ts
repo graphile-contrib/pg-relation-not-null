@@ -46,6 +46,130 @@ comment on view ${S}.${name} is E'@primaryKey id\\n@foreignKey (currency_id) ref
 comment on column ${S}.${name}.currency_id is E'@notNull';
 `
 
+/**
+ * A source and its target, both under row security, each with its policies: what follows
+ * `create policy … on <table>`.
+ */
+interface GuardedPair {
+  /** Names the tables `<key>_source` and `<key>_target`. */
+  key: string
+  name: string
+  source: string[]
+  target: string[]
+  proven: boolean
+}
+
+const ALLOWS = `using (${BASE}.allows('read'))`
+
+const GUARDED_PAIRS: GuardedPair[] = [
+  {
+    key: 'same',
+    name: 'the target repeats the row security of the source',
+    source: [ALLOWS],
+    target: [ALLOWS],
+    proven: true
+  },
+  {
+    key: 'applied',
+    name: 'only the policies that apply to a read by the role are compared',
+    source: [
+      `for select to ${READER} using ((select ${BASE}.allows('read')) and ${BASE}.allows('more'))`,
+      `as restrictive to ${TEAM} using (${BASE}.allows('limit') is not null)`,
+      `to ${KEEPER} using (${BASE}.allows('keeper'))`,
+      `for update using (${BASE}.allows('update'))`
+    ],
+    target: [
+      `for all to ${TEAM}   using ((select ${BASE}.allows('read')) and ${BASE}.allows('more'))`,
+      `as restrictive for select to public using (${BASE}.allows('limit') is not null)`,
+      `as restrictive to ${KEEPER} using (false)`,
+      `as restrictive for insert with check (false)`,
+      `using (id > 0)`
+    ],
+    proven: true
+  },
+  {
+    key: 'hiding',
+    name: 'the target asks for another right',
+    source: [ALLOWS],
+    target: [`using (${BASE}.allows('other'))`],
+    proven: false
+  },
+  {
+    key: 'wider',
+    name: 'a second permissive policy opens the source only',
+    source: [ALLOWS, 'using (true)'],
+    target: [ALLOWS],
+    proven: false
+  },
+  {
+    key: 'inherited',
+    name: 'the policy of the target is for a role the role does not inherit',
+    source: [ALLOWS],
+    target: [`to ${KEEPER} ${ALLOWS}`],
+    proven: false
+  },
+  {
+    key: 'restricted',
+    name: 'a restrictive policy on the target only',
+    source: [ALLOWS],
+    target: [ALLOWS, `as restrictive using (${BASE}.allows('limit'))`],
+    proven: false
+  },
+  ...[
+    ['column', 'a column', 'id > 0'],
+    ['argument', 'a column passed to a function', `${BASE}.allows_id(id)`],
+    ['nested', 'a column inside a subquery', `(select ${BASE}.allows_id(id))`],
+    ['whole_row', 'the whole row', `${'$table'} is not null`],
+    ['system_column', 'a system column', 'ctid is not null'],
+    ['table_read', 'another table', `exists (select from ${S}.currency)`],
+    ['volatile', 'a volatile function', `${BASE}.allows_at_random()`],
+    ['default', 'a volatile default of a function', `${BASE}.allows_by_default()`],
+    ['set', 'a set of no promised order', `(select ${BASE}.allows_set() limit bigint '1')`],
+    ['builtin', 'a function of pg_catalog', `pg_has_role('${READER}', 'usage')`],
+    ['operator', 'an operator', 'random() < 0.5']
+  ].map(([key, reads, using]) => ({
+    key,
+    name: `the same policy reading ${reads}`,
+    source: [`using (${using})`],
+    target: [`using (${using})`],
+    proven: false
+  })),
+  // Their source rows also come by a way other than a read of the table; see the fixture.
+  {
+    key: 'returned',
+    name: 'the same policies, a function returning rows of the source',
+    source: [ALLOWS],
+    target: [ALLOWS],
+    proven: false
+  },
+  {
+    key: 'carried',
+    name: 'the same policies, a column carrying rows of the source',
+    source: [ALLOWS],
+    target: [ALLOWS],
+    proven: false
+  }
+]
+
+const guardedTable = (table: string, columns: string, policies: string[]): string => `
+create table ${S}.${table} (id int primary key${columns});
+alter table ${S}.${table} enable row level security;
+${policies
+  .map(
+    (policy, index) =>
+      `create policy p${index} on ${S}.${table} ${policy.replace('$table', table)};`
+  )
+  .join('\n')}
+`
+
+const guardedPair = ({ key, source, target }: GuardedPair): string =>
+  guardedTable(`${key}_target`, '', target) +
+  guardedTable(
+    `${key}_source`,
+    `, target_id int not null references ${S}.${key}_target (id)`,
+    source
+  )
+
 /** `NOT ENFORCED` foreign keys exist from PostgreSQL 18. */
 const fixture = (notEnforced: boolean): string => `
 create schema ${S};
@@ -170,6 +294,28 @@ create table ${S}.car (
   seats int not null
 );
 
+-- What the policies call, in a schema PostGraphile does not expose.
+create function ${BASE}.allows(scope text) returns boolean stable language sql as 'select true';
+create function ${BASE}.allows_id(id int) returns boolean stable language sql as 'select true';
+create function ${BASE}.allows_at_random() returns boolean volatile language sql as 'select random() < 0.5';
+create function ${BASE}.allows_by_default(at float default random()) returns boolean stable
+  language sql as 'select at < 0.5';
+create function ${BASE}.allows_set() returns setof boolean stable language sql as 'select true';
+${GUARDED_PAIRS.map(guardedPair).join('')}
+-- Rows of a guarded source that its row security did not let through.
+create function ${S}.every_returned_source() returns setof ${S}.returned_source
+  stable security definer language sql as 'select * from ${S}.returned_source';
+create view ${S}.carrier as select source.id, source from ${S}.carried_source source;
+-- A view reads its tables under the row security of its owner.
+create view ${S}.same_view as select id, target_id from ${S}.same_source;
+comment on view ${S}.same_view is E'@primaryKey id\\n@foreignKey (target_id) references ${S}.same_target (id)|@backedBy ${S}.same_source.same_source_target_id_fkey';
+comment on column ${S}.same_view.target_id is E'@notNull';
+-- Row security on the target only.
+create table ${S}.open_source (
+  id int primary key,
+  target_id int not null references ${S}.same_target (id)
+);
+
 grant select on all tables in schema ${S} to ${READER};
 revoke select on ${S}.keyless from ${READER};
 grant select (label) on ${S}.keyless to ${READER};
@@ -184,7 +330,32 @@ interface Case {
   proven: boolean
 }
 
+/** The GraphQL name of a table of the lab. */
+const typeName = (table: string): string =>
+  table.replace(/(?:^|_)(.)/g, (_match, letter: string) => letter.toUpperCase())
+
 const CASES: Case[] = [
+  ...GUARDED_PAIRS.map(({ key, name, proven }) => ({
+    name,
+    type: typeName(`${key}_source`),
+    field: `${key.replace(/_(.)/g, (_match, letter: string) => letter.toUpperCase())}TargetByTargetId`,
+    target: typeName(`${key}_target`),
+    proven
+  })),
+  {
+    name: 'row security on the target, not on the source',
+    type: 'OpenSource',
+    field: 'sameTargetByTargetId',
+    target: 'SameTarget',
+    proven: false
+  },
+  {
+    name: 'a view backed by a key whose target repeats the row security of its source',
+    type: 'SameView',
+    field: 'sameTargetByTargetId',
+    target: 'SameTarget',
+    proven: false
+  },
   {
     name: 'a not-null key under a validated foreign key to a table the role reads',
     type: 'Item',

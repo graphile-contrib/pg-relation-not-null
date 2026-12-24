@@ -18,6 +18,11 @@ export interface RelationFacts {
   backedBy: unknown
   /** Every key column is non-null in the introspection. */
   keyColumnsNotNull: boolean
+  /**
+   * A function or a composite column also yields the referencing relation's rows, which
+   * then need not have passed its row security.
+   */
+  rowsCarriedElsewhere: boolean
   foreignSchema: string
   foreignRelation: string
   foreignColumns: readonly string[]
@@ -74,7 +79,10 @@ export function provesRelation(
       key.guaranteesTarget &&
       // 3. The target hides no row from the role, and 4. the role reads it.
       key.targetIsTable &&
-      !key.targetRowSecurityActive &&
+      // A view's rows pass the row security of its tables as the view's owner, so only a
+      // relation of the key's own table rests on the comparison.
+      (!key.targetRowSecurityActive ||
+        (key === real && !relation.rowsCarriedElsewhere && key.targetRepeatsSourceRowSecurity)) &&
       key.targetColumnsReadable
   )
 }

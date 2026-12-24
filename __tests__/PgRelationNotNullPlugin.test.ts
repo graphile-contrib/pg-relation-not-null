@@ -5,6 +5,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ForeignKeyFacts } from '../src/PgRelationNotNullPlugin/catalog.ts'
+import { repeatsRowSecurity } from '../src/PgRelationNotNullPlugin/row-security.ts'
+import type { ReadPolicy } from '../src/PgRelationNotNullPlugin/row-security.ts'
 import { backedByNames, provesRelation } from '../src/PgRelationNotNullPlugin/rule.ts'
 import type { RelationFacts } from '../src/PgRelationNotNullPlugin/rule.ts'
 
@@ -19,6 +21,7 @@ const key = (name: string, facts: Partial<ForeignKeyFacts> = {}): ForeignKeyFact
   guaranteesTarget: true,
   targetIsTable: true,
   targetRowSecurityActive: false,
+  targetRepeatsSourceRowSecurity: false,
   targetColumnsReadable: true,
   ...facts
 })
@@ -37,6 +40,7 @@ const real: RelationFacts = {
   constraintId: 'oid_tx_currency_id_fkey',
   backedBy: undefined,
   keyColumnsNotNull: true,
+  rowsCarriedElsewhere: false,
   foreignSchema: 'app',
   foreignRelation: 'currency',
   foreignColumns: ['id']
@@ -67,6 +71,71 @@ test('each condition fails a real foreign key on its own', () => {
       provesRelation(real, [key('tx_currency_id_fkey', facts)]),
       false,
       JSON.stringify(facts)
+    )
+  }
+})
+
+test('row security on the target is no obstacle where it repeats that of the source', () => {
+  const repeated = key('tx_currency_id_fkey', {
+    targetRowSecurityActive: true,
+    targetRepeatsSourceRowSecurity: true
+  })
+  assert.equal(provesRelation(real, [repeated]), true)
+  assert.equal(provesRelation({ ...real, rowsCarriedElsewhere: true }, [repeated]), false)
+  assert.equal(provesRelation(declared, [repeated]), false)
+  // Without row security on the target neither matters.
+  assert.equal(provesRelation({ ...real, rowsCarriedElsewhere: true }, FACTS), true)
+})
+
+const STABLE = '1'
+const VOLATILE = '2'
+const call = (id: string, location = -1): string =>
+  `{FUNCEXPR :funcid ${id} :funcretset false :args <> :location ${location}}`
+const opens = (using: string): ReadPolicy => ({ permissive: true, using })
+const limits = (using: string): ReadPolicy => ({ permissive: false, using })
+const repeats = (source: ReadPolicy[], target: ReadPolicy[]): boolean =>
+  repeatsRowSecurity(source, target, (id) => id === STABLE)
+
+test('the target repeats the row security of the source', () => {
+  const either = `{BOOLEXPR :boolop or :args (${call(STABLE)} {CONST :constvalue 1 [ 1 ]}) :location -1}`
+  assert.equal(repeats([opens(call(STABLE))], [opens(call(STABLE))]), true)
+  assert.equal(repeats([opens(call(STABLE, 40))], [opens(call(STABLE, 52))]), true)
+  // The target may open more, and the source may restrict more.
+  assert.equal(
+    repeats(
+      [opens(call(STABLE)), limits(either), limits(call(VOLATILE))],
+      [opens(call(STABLE)), limits(either), opens(call(VOLATILE))]
+    ),
+    true
+  )
+})
+
+test('row security that may hide the target of a visible row is not repeated', () => {
+  const always = '{CONST :constvalue 1 [ 1 ]}'
+  assert.equal(repeats([opens(call(STABLE))], []), false)
+  assert.equal(repeats([opens(call(STABLE))], [opens(always)]), false)
+  assert.equal(repeats([opens(call(STABLE)), opens(always)], [opens(always)]), false)
+  assert.equal(repeats([opens(always)], [opens(always), limits(call(STABLE))]), false)
+  // A restrictive policy is not matched by a permissive one, nor the reverse.
+  assert.equal(
+    repeats([opens(always), opens(call(STABLE))], [opens(always), limits(call(STABLE))]),
+    false
+  )
+  // Policies alike, but not in their answers: a column, one inside a subquery, a volatile
+  // function, a table, an operator and a node the rule does not know.
+  for (const using of [
+    '{VAR :varno 1 :varattno 2 :varlevelsup 0}',
+    '{SUBLINK :subselect {QUERY :jointree {FROMEXPR :quals {VAR :varattno 0 :varlevelsup 1}}}}',
+    call(VOLATILE),
+    '{SUBLINK :subselect {QUERY :rtable ({RANGETBLENTRY :relid 5})}}',
+    `{OPEXPR :opfuncid ${STABLE} :args <>}`,
+    '{SOMENEWNODE}'
+  ]) {
+    assert.equal(repeats([opens(using)], [opens(using)]), false, using)
+    assert.equal(
+      repeats([opens(always), limits(using)], [opens(always), limits(using)]),
+      false,
+      using
     )
   }
 })

@@ -8,13 +8,36 @@
 // `pgRelations_relation` hook, which every relation passes before it is
 // registered. So a relation the plugin proves publishes exactly as one carrying the
 // tail. The plugin only ever adds the tag; a relation it cannot prove is left as it
-// found it. It reads nothing but the introspection every plugin shares, so it knows
-// no other plugin, and it decides each relation from that relation's own constraint
-// and the keys its `@backedBy` names, whatever ran before it.
+// found it. It reads nothing but the introspection and the registry every plugin
+// shares, so it knows no other plugin, and it decides each relation from that
+// relation's own constraint and the keys its `@backedBy` names, whatever ran before it.
 import type {} from 'postgraphile'
+import { getInnerCodec } from 'postgraphile/@dataplan/pg'
+import type { PgCodec, PgRegistryBuilder, PgResourceOptions } from 'postgraphile/@dataplan/pg'
 import { guarantorFacts } from './catalog.ts'
-import { backedByForeignKeys } from './policy.ts'
+import { backedByForeignKeys, policyFunctions } from './policy.ts'
 import { provesRelation } from './rule.ts'
+
+/**
+ * A function's result or a column yields rows of the codec, alone or in an array or a
+ * domain, so not every such row is read from its table by the role.
+ */
+function carriedElsewhere(
+  registryBuilder: PgRegistryBuilder<any, any, any, any>,
+  codec: PgCodec
+): boolean {
+  const registry = registryBuilder.getRegistryConfig()
+  const resources = Object.values<PgResourceOptions>(registry.pgResources)
+  const codecs = Object.values<PgCodec>(registry.pgCodecs)
+  return (
+    resources.some((resource) => resource.parameters && getInnerCodec(resource.codec) === codec) ||
+    codecs.some((other) =>
+      Object.values(other.attributes ?? {}).some(
+        (attribute) => getInnerCodec(attribute.codec) === codec
+      )
+    )
+  )
+}
 
 export function PgRelationNotNullPlugin(): GraphileConfig.Plugin {
   return {
@@ -26,7 +49,9 @@ export function PgRelationNotNullPlugin(): GraphileConfig.Plugin {
     gather: {
       hooks: {
         pgIntrospection_options(_info, { options }) {
-          if (options.multipass) options.multipass.policies.push(backedByForeignKeys)
+          if (options.multipass) {
+            options.multipass.policies.push(backedByForeignKeys, policyFunctions)
+          }
         },
         async pgRelations_relation(info, event) {
           const { relation, pgConstraint, serviceName } = event
@@ -35,6 +60,8 @@ export function PgRelationNotNullPlugin(): GraphileConfig.Plugin {
           const foreignSchema = target?.getNamespace()?.nspname
           if (!source || !target || !foreignSchema) return
           const { introspection } = await info.helpers.pgIntrospection.getService(serviceName)
+          const registryBuilder = await info.helpers.pgRegistry.getRegistryBuilder()
+          const facts = guarantorFacts(introspection, pgConstraint)
           const attributes = relation.localCodec.attributes
           const proven = provesRelation(
             {
@@ -46,11 +73,15 @@ export function PgRelationNotNullPlugin(): GraphileConfig.Plugin {
               keyColumnsNotNull: relation.localAttributes.every(
                 (column) => attributes[column]?.notNull === true
               ),
+              // Asked only where it matters: it walks the whole registry.
+              rowsCarriedElsewhere:
+                facts.some((key) => key.targetRepeatsSourceRowSecurity) &&
+                carriedElsewhere(registryBuilder, relation.localCodec),
               foreignSchema,
               foreignRelation: target.relname,
               foreignColumns: relation.remoteAttributes
             },
-            guarantorFacts(introspection, pgConstraint)
+            facts
           )
           if (!proven) return
           const extensions = (relation.extensions ??= Object.create(null) as NonNullable<

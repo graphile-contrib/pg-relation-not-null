@@ -1,9 +1,10 @@
 // What PostGraphile's introspection says about the real foreign keys one relation
 // rests on, gathered as the role the schema is built under, so its `current_user`
 // is the role the schema is published for. The introspection holds `pg_constraint`,
-// `pg_class`, `pg_attribute`, `pg_roles`, `pg_auth_members` and the ACLs; nothing
-// here runs a statement of its own. Under the opt-in multipass introspection the
-// keys a `@backedBy` names are fetched by the policy in `policy.ts`.
+// `pg_class`, `pg_attribute`, `pg_policy`, `pg_proc`, `pg_roles`, `pg_auth_members`
+// and the ACLs; nothing here runs a statement of its own. Under the opt-in multipass
+// introspection the keys a `@backedBy` names, and the functions row security calls, are
+// fetched by the policies in `policy.ts`.
 //
 // Whether row security is active for the role and whether the role may read a
 // column are PostgreSQL's own answers (`row_security_active`, `has_column_privilege`),
@@ -22,6 +23,8 @@ import type {
   PgConstraint,
   PgRoles
 } from 'postgraphile/graphile-build-pg/pg-introspection'
+import { repeatsRowSecurity } from './row-security.ts'
+import type { ReadPolicy } from './row-security.ts'
 import { backedByNames } from './rule.ts'
 
 /** One real foreign key (`pg_constraint.contype = 'f'`) and the facts the rule reads. */
@@ -44,6 +47,11 @@ export interface ForeignKeyFacts {
   targetIsTable: boolean
   /** `row_security_active` on the referenced table, for this role. */
   targetRowSecurityActive: boolean
+  /**
+   * Row security is active on the referencing table too, and the referenced table's
+   * hides no row while the role sees one of the referencing table.
+   */
+  targetRepeatsSourceRowSecurity: boolean
   /** `has_column_privilege(…, 'SELECT')` on every referenced column, for this role. */
   targetColumnsReadable: boolean
 }
@@ -113,6 +121,39 @@ function rowSecurityActive(introspection: Introspection, target: PgClass, role: 
 }
 
 /**
+ * The policies PostgreSQL applies when the role reads the table: those for `SELECT` or
+ * `ALL`, to `PUBLIC` or to a role whose privileges the role has. A policy without
+ * `USING` neither opens nor hides a row.
+ */
+function readPolicies(introspection: Introspection, pgClass: PgClass, role: PgRoles): ReadPolicy[] {
+  return introspection.policies.flatMap((policy) =>
+    policy.polrelid === pgClass._id &&
+    (policy.polcmd === 'r' || policy.polcmd === '*') &&
+    policy.polqual &&
+    policy.polroles?.some((id) => id === '0' || hasPrivsOfRole(introspection, role, id))
+      ? [{ permissive: policy.polpermissive === true, using: policy.polqual }]
+      : []
+  )
+}
+
+/**
+ * The function promises one answer per statement (`STABLE` or `IMMUTABLE`). One of
+ * PostgreSQL's own (an oid below `FirstNormalObjectId`) promises nothing here: only
+ * multipass introspection holds it, and the answer must not depend on the mode. A set
+ * has no promised order, and a call does not show the defaults it leaves out, which
+ * may be volatile.
+ */
+function isStableFunction(introspection: Introspection, id: string): boolean {
+  const proc = introspection.getProc({ id })
+  return (
+    Number(id) >= 16384 &&
+    (proc?.provolatile === 's' || proc?.provolatile === 'i') &&
+    proc.proretset === false &&
+    proc.pronargdefaults === 0
+  )
+}
+
+/**
  * `has_column_privilege(target, column, 'SELECT')` for every referenced column: the
  * role is a superuser by its own attribute, or the table's ACL or the column's grants
  * `SELECT` to `PUBLIC` or to a role whose privileges the role has.
@@ -164,6 +205,13 @@ function foreignKeyFacts(
       constraint.condeferrable !== true,
     targetIsTable: target.relkind === 'r' || target.relkind === 'p',
     targetRowSecurityActive: rowSecurityActive(introspection, target, role),
+    targetRepeatsSourceRowSecurity:
+      rowSecurityActive(introspection, source, role) &&
+      repeatsRowSecurity(
+        readPolicies(introspection, source, role),
+        readPolicies(introspection, target, role),
+        (id) => isStableFunction(introspection, id)
+      ),
     targetColumnsReadable: columnsReadable(introspection, target, foreignAttributes, role)
   }
 }
