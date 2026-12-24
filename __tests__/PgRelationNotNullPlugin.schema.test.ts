@@ -18,6 +18,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { GraphQLObjectType, GraphQLSchema } from 'graphql'
 import pg from 'pg'
 import { makeSchema } from 'postgraphile'
+import { grafast } from 'postgraphile/grafast'
 import { makePgService } from 'postgraphile/adaptors/pg'
 import { PostGraphileAmberPreset } from 'postgraphile/presets/amber'
 import { PgRelationNotNullPlugin } from '../src/PgRelationNotNullPlugin/index.ts'
@@ -56,10 +57,14 @@ interface GuardedPair {
   name: string
   source: string[]
   target: string[]
+  /** What the role may do to the source besides reading it: `grant … on <source> to …`. */
+  grants?: { privileges: string; to: string }[]
   proven: boolean
 }
 
 const ALLOWS = `using (${BASE}.allows('read'))`
+// Reads the table the mutations of `PAYLOADS` change.
+const WRITTEN = `for select using (${BASE}.allows_while_written())`
 
 const GUARDED_PAIRS: GuardedPair[] = [
   {
@@ -85,7 +90,33 @@ const GUARDED_PAIRS: GuardedPair[] = [
       `as restrictive for insert with check (false)`,
       `using (id > 0)`
     ],
+    // A privilege of a role the role does not inherit is not its own.
+    grants: [{ privileges: 'insert, update, delete', to: KEEPER }],
     proven: true
+  },
+  {
+    key: 'written',
+    name: 'the same policies, the role may update and delete the source',
+    source: [WRITTEN, 'for update using (true)', 'for delete using (true)'],
+    target: [WRITTEN],
+    grants: [{ privileges: 'update, delete', to: READER }],
+    proven: false
+  },
+  {
+    key: 'inserted',
+    name: 'the same policies, everyone may insert into the source',
+    source: [ALLOWS],
+    target: [ALLOWS],
+    grants: [{ privileges: 'insert', to: 'public' }],
+    proven: false
+  },
+  {
+    key: 'column_written',
+    name: 'the same policies, the role may update a column of the source through a role it inherits',
+    source: [ALLOWS],
+    target: [ALLOWS],
+    grants: [{ privileges: 'update (target_id)', to: TEAM }],
+    proven: false
   },
   {
     key: 'hiding',
@@ -169,6 +200,17 @@ const guardedPair = ({ key, source, target }: GuardedPair): string =>
     `, target_id int not null references ${S}.${key}_target (id)`,
     source
   )
+
+const guardedGrants = ({ key, grants = [] }: GuardedPair): string =>
+  grants
+    .map(({ privileges, to }) => `grant ${privileges} on ${S}.${key}_source to ${to};\n`)
+    .join('')
+
+/** The mutations whose payload is a row of a source their own policies no longer open. */
+const PAYLOADS = [
+  'deleteWrittenSourceByRowId(input: { rowId: 1 })',
+  'updateWrittenSourceByRowId(input: { rowId: 1, writtenSourcePatch: { rowId: 2 } })'
+]
 
 /** `NOT ENFORCED` foreign keys exist from PostgreSQL 18. */
 const fixture = (notEnforced: boolean): string => `
@@ -301,7 +343,10 @@ create function ${BASE}.allows_at_random() returns boolean volatile language sql
 create function ${BASE}.allows_by_default(at float default random()) returns boolean stable
   language sql as 'select at < 0.5';
 create function ${BASE}.allows_set() returns setof boolean stable language sql as 'select true';
+create function ${BASE}.allows_while_written() returns boolean stable security definer
+  language plpgsql as 'begin return exists (select from ${S}.written_source where id = 1); end';
 ${GUARDED_PAIRS.map(guardedPair).join('')}
+insert into ${S}.written_target values (1);
 -- Rows of a guarded source that its row security did not let through.
 create function ${S}.every_returned_source() returns setof ${S}.returned_source
   stable security definer language sql as 'select * from ${S}.returned_source';
@@ -320,7 +365,7 @@ grant select on all tables in schema ${S} to ${READER};
 revoke select on ${S}.keyless from ${READER};
 grant select (label) on ${S}.keyless to ${READER};
 revoke select on ${S}.rooted from ${READER};
-`
+${GUARDED_PAIRS.map(guardedGrants).join('')}`
 
 interface Case {
   name: string
@@ -599,17 +644,16 @@ test('a forward relation is non-null exactly where the catalog proves its target
     const build = async (
       plugins: GraphileConfig.Plugin[],
       multipass: boolean
-    ): Promise<GraphQLSchema> => {
-      const { schema } = await makeSchema({
+    ): ReturnType<typeof makeSchema> =>
+      makeSchema({
         extends: [PostGraphileAmberPreset],
         plugins,
         gather: { pgMultipassIntrospection: multipass },
+        grafast: { context: { pgSettings: { role: READER } } },
         pgServices: [
           makePgService({ pool, schemas: [S], pgSettingsForIntrospection: { role: READER } })
         ]
       })
-      return schema
-    }
     // The plugin as any preset may order it: its answers must not depend on whether
     // the declared keys are already in the introspection when its hooks run.
     const afterFakeConstraints: GraphileConfig.Plugin = {
@@ -633,8 +677,8 @@ test('a forward relation is non-null exactly where the catalog proves its target
     // Every wrong answer of every build, so one run names them all.
     const wrong: string[] = []
     for (const { mode, multipass, plugin } of builds) {
-      const without = await build([], multipass)
-      const withPlugin = await build([plugin], multipass)
+      const { schema: without } = await build([], multipass)
+      const { schema: withPlugin, resolvedPreset } = await build([plugin], multipass)
       for (const relation of notEnforced ? [...CASES, NOT_ENFORCED_CASE] : CASES) {
         const before = fieldType(without, relation.type, relation.field)
         if (before !== relation.target) {
@@ -643,6 +687,27 @@ test('a forward relation is non-null exactly where the catalog proves its target
         const after = fieldType(withPlugin, relation.type, relation.field)
         if (after !== (relation.proven ? `${relation.target}!` : relation.target)) {
           wrong.push(`${mode}: with the plugin, ${relation.name}: ${after}`)
+        }
+      }
+      // The source row of a payload passed the policies before the change; the target is
+      // read after it.
+      for (const mutation of PAYLOADS) {
+        await pool.query(`truncate ${S}.written_source`)
+        await pool.query(`insert into ${S}.written_source values (1, 1)`)
+        const result = await grafast({
+          schema: withPlugin,
+          resolvedPreset,
+          requestContext: {},
+          source: `mutation { payload: ${mutation} {
+            writtenSource { targetId writtenTargetByTargetId { rowId } }
+          } }`
+        })
+        const answer = JSON.stringify(result)
+        if (
+          answer !==
+          '{"data":{"payload":{"writtenSource":{"targetId":1,"writtenTargetByTargetId":null}}}}'
+        ) {
+          wrong.push(`${mode}: ${mutation}: ${answer}`)
         }
       }
       assert.ok(
