@@ -40,8 +40,11 @@ export interface ForeignKeyFacts {
   foreignColumns: string[]
   /**
    * Validated, enforced and not deferrable: every committed referencing row has its
-   * target, and no transaction may see one without it. The referencing table has no
-   * inheritance children, whose rows are read through it but not held by its key.
+   * target, and no transaction may see one without it. Not temporal: the periods of the
+   * target cover the source's, and none need equal it. Not the copy PostgreSQL stores of a
+   * key to a partitioned table for each of its partitions: the row may be in another. The
+   * referencing table has no inheritance children, whose rows are read through it but not
+   * held by its key.
    */
   guaranteesTarget: boolean
   /** The referenced relation is a table (`relkind` `r` or `p`), whose rows no predicate filters. */
@@ -59,15 +62,10 @@ export interface ForeignKeyFacts {
 /**
  * A foreign key the catalog holds: its `_id` is a `pg_constraint` oid. A key a smart
  * tag declares (`PgFakeConstraintsPlugin`) has a made-up `_id` and is never real,
- * whenever it was added to the introspection. Nor is the copy PostgreSQL stores of a key to
- * a partitioned table for each of its partitions: the row may be in another.
+ * whenever it was added to the introspection.
  */
 function isRealForeignKey(constraint: PgConstraint): boolean {
-  return (
-    constraint.contype === 'f' &&
-    /^[1-9][0-9]*$/.test(constraint._id) &&
-    !(constraint.conparentid !== '0' && constraint.getForeignClass()?.relispartition === true)
-  )
+  return constraint.contype === 'f' && /^[1-9][0-9]*$/.test(constraint._id)
 }
 
 /** The server's major version, from `version()` as the introspection records it. */
@@ -251,6 +249,13 @@ function foreignKeyFacts(
       // `conenforced` exists from PostgreSQL 18; an earlier major enforces every key.
       constraint.conenforced !== false &&
       constraint.condeferrable !== true &&
+      // `conperiod` exists from PostgreSQL 18.
+      constraint.conperiod !== true &&
+      // A copy made for a partition of the referencing table keeps the target of its parent
+      // key; one made for a partition of the referenced table does not.
+      (constraint.conparentid === '0' ||
+        introspection.constraints.find((key) => key._id === constraint.conparentid)?.confrelid ===
+          constraint.confrelid) &&
       !(source.relkind === 'r' && source.relhassubclass === true),
     targetIsTable: target.relkind === 'r' || target.relkind === 'p',
     targetRowSecurity: targetRowSecurity(introspection, source, target, role),

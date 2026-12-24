@@ -133,7 +133,9 @@ only ever adds non-nullness, never removes it.
    references this relation's target table by the same columns, and is
    validated (`convalidated`), enforced (`conenforced`, PostgreSQL 18; every
    key of an earlier major is enforced) and not deferrable (`condeferrable`),
-   so no transaction sees a referencing row without its target. A key to a
+   so no transaction sees a referencing row without its target. It is not
+   temporal (`conperiod`, PostgreSQL 18): the periods of its target cover the
+   referencing row's, but none need equal it. A key to a
    partitioned table does not guarantee a relation to one of its partitions: the
    row may be in another. The referencing relation is not a materialized view,
    whose stored row outlives the row its key referenced, and the key's own table
@@ -287,9 +289,9 @@ declared one by its record (a real one's id is a `pg_constraint` oid), so it
 needs no plugin ordering.
 
 With multipass introspection (`pgMultipassIntrospection`) it adds
-introspection policies that fetch every foreign key a `@backedBy` names, with
-its two tables, their schemas and the key's columns, and every function a row
-security policy calls, wherever they live.
+introspection policies that fetch every foreign key a `@backedBy` names, and the
+partitioned table's key it is a copy of, with their tables, schemas and
+columns, and every function a row security policy calls, wherever they live.
 
 ## Compatibility
 
@@ -307,6 +309,8 @@ security policy calls, wherever they live.
   non-null while an implementation's is nullable.
 - A target that is a view, a materialized view, or anything else a predicate
   may filter is not proved, even where it filters nothing.
+- A table whose last inheritance child was dropped stays unproved until
+  `ANALYZE` on it clears `relhassubclass`.
 - The answer holds for the build role only. A schema served under another role
   is still answered for the build role; a serving role that may not read the
   target gets a permission error from the database, not a `null`.

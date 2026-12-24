@@ -2,8 +2,9 @@
 // policy asks for, starting from the exposed schemas. A declared key's `@backedBy`
 // names real foreign keys anywhere in the database — often on a table in a schema
 // PostGraphile does not expose — which no built-in policy asks for. This policy asks
-// for each named key with its two tables, their schemas and the key's columns on both
-// sides: what PostGraphile's pruning keeps a foreign key for, and what the rule reads.
+// for each named key, and the key it is a partition's copy of, with its two tables, their
+// schemas and the key's columns on both sides: what PostGraphile's pruning keeps a foreign
+// key for, and what the rule reads.
 // Roles, memberships and the database row come with every introspection.
 
 import {
@@ -52,24 +53,31 @@ export const backedByForeignKeys = defineIntrospectionPolicy({
       // Each peek is `undefined` until fetched; the policy is then selected again.
       const source = details.peekByName('classes', [schema, table], FIND)
       if (!source) continue
-      const key = details.peek(
+      const named = details.peek(
         'constraints',
         { conrelid: source._id, conname: constraintName, contype: 'f' },
         FIND
       )?.[0]
-      if (!key?.confrelid) continue
-      const target = details.peek('classes', { _id: key.confrelid }, FIND)?.[0]
-      if (!target) continue
-      details.request('constraints', { _id: key._id }, KEEP)
-      for (const pgClass of [source, target]) {
-        details.request('classes', { _id: pgClass._id }, KEEP)
-        details.request('namespaces', { _id: pgClass.relnamespace }, KEEP)
-      }
-      for (const attnum of key.conkey ?? []) {
-        details.request('attributes', { attrelid: source._id, attnum }, KEEP)
-      }
-      for (const attnum of key.confkey ?? []) {
-        details.request('attributes', { attrelid: target._id, attnum }, KEEP)
+      if (!named) continue
+      const parent =
+        named.conparentid && named.conparentid !== '0'
+          ? details.peek('constraints', { _id: named.conparentid }, FIND)?.[0]
+          : undefined
+      for (const key of parent ? [named, parent] : [named]) {
+        if (!key.conrelid || !key.confrelid) continue
+        details.request('constraints', { _id: key._id }, KEEP)
+        for (const [id, columns] of [
+          [key.conrelid, key.conkey],
+          [key.confrelid, key.confkey]
+        ] as const) {
+          const pgClass = details.peek('classes', { _id: id }, FIND)?.[0]
+          if (!pgClass) continue
+          details.request('classes', { _id: id }, KEEP)
+          details.request('namespaces', { _id: pgClass.relnamespace }, KEEP)
+          for (const attnum of columns ?? []) {
+            details.request('attributes', { attrelid: id, attnum }, KEEP)
+          }
+        }
       }
     }
   }

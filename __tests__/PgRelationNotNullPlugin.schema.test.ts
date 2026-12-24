@@ -306,6 +306,16 @@ create view ${S}.cross_schema_view as select id, currency_id from ${BASE}.tx;
 comment on view ${S}.cross_schema_view is E'@primaryKey id\\n@foreignKey (currency_id) references ${S}.currency (id)|@backedBy ${BASE}.tx.tx_currency_id_fkey';
 comment on column ${S}.cross_schema_view.currency_id is E'@notNull';
 
+-- The same over one partition: its key is the copy of the partitioned table's.
+create table ${BASE}.ledger (
+  id int primary key,
+  currency_id int not null references ${S}.currency (id)
+) partition by range (id);
+create table ${BASE}.ledger_one partition of ${BASE}.ledger for values from (0) to (10);
+create view ${S}.partition_view as select id, currency_id from ${BASE}.ledger_one;
+comment on view ${S}.partition_view is E'@primaryKey id\\n@foreignKey (currency_id) references ${S}.currency (id)|@backedBy ${BASE}.ledger_one.ledger_currency_id_fkey';
+comment on column ${S}.partition_view.currency_id is E'@notNull';
+
 -- One key per branch: every named key must hold.
 create view ${S}.union_view as
   select id, currency_id from ${S}.item union all select id, currency_id from ${S}.price;
@@ -489,6 +499,13 @@ const CASES: Case[] = [
   {
     name: '@backedBy naming a foreign key in a schema PostGraphile does not expose',
     type: 'CrossSchemaView',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: true
+  },
+  {
+    name: '@backedBy naming the key of a partition in a schema PostGraphile does not expose',
+    type: 'PartitionView',
     field: 'currencyByCurrencyId',
     target: 'Currency',
     proven: true
