@@ -54,8 +54,8 @@ alter table app.report_comment enable row level security;
 create policy moderators on app.report_comment for select using (app.is_moderator());
 ```
 
-Built as a role that may read all these tables and is subject to their row
-security:
+Built as a role that may read all these tables, writes none of them and is
+subject to their row security:
 
 ```graphql
 # Without the plugin
@@ -141,10 +141,10 @@ only ever adds non-nullness, never removes it.
    role or [repeats that of the source](#row-security-on-both-tables). Whether
    it is active is what `row_security_active` answers: it is not when row
    security is off, or the role bypasses it (superuser or `BYPASSRLS` by its own
-   attributes, or it has the owner's privileges and row security is not forced). The role has the owner's
-   privileges when it is the owner or reaches it through memberships that all
-   inherit — by each grant's `inherit_option` from PostgreSQL 16, by the
-   member's `rolinherit` before.
+   attributes, or it has the owner's privileges and row security is not forced).
+   The role has the owner's privileges when it is the owner or reaches it through
+   memberships that all inherit — by each grant's `inherit_option` from
+   PostgreSQL 16, by the member's `rolinherit` before.
 4. **The role may read the target.** `has_column_privilege(…, 'SELECT')` holds
    for every referenced column: the role is a superuser by its own attribute,
    or `SELECT` on the table or the column is granted to `PUBLIC` or to a role
@@ -171,6 +171,10 @@ when all of this holds for the role:
 - Row security is active on the source too, and the relation is that table's own
   foreign key. A key named by `@backedBy` does not qualify: a view reads its
   tables under its owner's row security.
+- The role may not write the source: neither `INSERT`, `UPDATE` nor `DELETE` on
+  the table or on a column of it is granted to `PUBLIC` or to a role whose
+  privileges it has, as above. The row in a mutation's payload passed the
+  policies before the change, and its target is read after it.
 - Every permissive policy that opens the source is on the target as well, and
   every restrictive policy on the target is on the source as well. The policies
   compared are those PostgreSQL applies to the role's reads: for `SELECT` or
@@ -327,7 +331,8 @@ not own it, without the plugin and with it, and compares each relation's
 published type: non-null in every proved case, unchanged in every unproved one.
 Every build is made three ways — single-pass introspection, multipass
 introspection, and with the plugin ordered after `PgFakeConstraintsPlugin` —
-and all three must agree. It creates roles and a database, so it needs a
+and all three must agree. In each it also runs mutations whose payload relation
+is `null`. It creates roles and a database, so it needs a
 superuser connection (`PGHOST`, `PGPORT`, `PGUSER`); CI runs it against
 PostgreSQL 15 to 18.
 

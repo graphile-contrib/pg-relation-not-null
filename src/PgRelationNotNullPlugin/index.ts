@@ -75,7 +75,7 @@ export function PgRelationNotNullPlugin(): GraphileConfig.Plugin {
               ),
               // Asked only where it matters: it walks the whole registry.
               rowsCarriedElsewhere:
-                facts.some((key) => key.targetRepeatsSourceRowSecurity) &&
+                facts.some((key) => key.targetRowSecurity === 'repeatsSource') &&
                 carriedElsewhere(registryBuilder, relation.localCodec),
               foreignSchema,
               foreignRelation: target.relname,

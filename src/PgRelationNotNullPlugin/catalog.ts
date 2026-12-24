@@ -45,13 +45,12 @@ export interface ForeignKeyFacts {
   guaranteesTarget: boolean
   /** The referenced relation is a table (`relkind` `r` or `p`), whose rows no predicate filters. */
   targetIsTable: boolean
-  /** `row_security_active` on the referenced table, for this role. */
-  targetRowSecurityActive: boolean
   /**
-   * Row security is active on the referencing table too, and the referenced table's
-   * hides no row while the role sees one of the referencing table.
+   * What the referenced table's row security does to this role: `inactive`, as
+   * `row_security_active` answers; `repeatsSource`, active and hiding no target of a row
+   * read from the referencing table; or `mayHideRows`.
    */
-  targetRepeatsSourceRowSecurity: boolean
+  targetRowSecurity: 'inactive' | 'repeatsSource' | 'mayHideRows'
   /** `has_column_privilege(…, 'SELECT')` on every referenced column, for this role. */
   targetColumnsReadable: boolean
 }
@@ -154,6 +153,54 @@ function isStableFunction(introspection: Introspection, id: string): boolean {
 }
 
 /**
+ * The ACL grants one of the privileges to `PUBLIC` or to a role whose privileges the
+ * role has.
+ */
+function grantsAny(
+  introspection: Introspection,
+  acl: readonly AclObject[],
+  privileges: readonly ('select' | 'insert' | 'update' | 'delete')[],
+  role: PgRoles
+): boolean {
+  return acl.some((entry) => {
+    if (!privileges.some((privilege) => entry[privilege])) return false
+    if (entry.role === 'public') return true
+    const grantee = introspection.roles.find((r) => r.rolname === entry.role)
+    return grantee !== undefined && hasPrivsOfRole(introspection, role, grantee._id)
+  })
+}
+
+/** The role may insert into, update or delete from the table, or a column of it. */
+function mayWrite(introspection: Introspection, pgClass: PgClass, role: PgRoles): boolean {
+  return [pgClass, ...pgClass.getAttributes()].some((entity) =>
+    grantsAny(introspection, entity.getACL(), ['insert', 'update', 'delete'], role)
+  )
+}
+
+/**
+ * The comparison holds only for a source row read in the state its target is read in. The
+ * payload of a mutation is a row whose policies answered before the change, so a source
+ * the role may write is not compared.
+ */
+function targetRowSecurity(
+  introspection: Introspection,
+  source: PgClass,
+  target: PgClass,
+  role: PgRoles
+): ForeignKeyFacts['targetRowSecurity'] {
+  if (!rowSecurityActive(introspection, target, role)) return 'inactive'
+  return rowSecurityActive(introspection, source, role) &&
+    !mayWrite(introspection, source, role) &&
+    repeatsRowSecurity(
+      readPolicies(introspection, source, role),
+      readPolicies(introspection, target, role),
+      (id) => isStableFunction(introspection, id)
+    )
+    ? 'repeatsSource'
+    : 'mayHideRows'
+}
+
+/**
  * `has_column_privilege(target, column, 'SELECT')` for every referenced column: the
  * role is a superuser by its own attribute, or the table's ACL or the column's grants
  * `SELECT` to `PUBLIC` or to a role whose privileges the role has.
@@ -166,12 +213,7 @@ function columnsReadable(
 ): boolean {
   if (role.rolsuper === true) return true
   const grantsSelect = (acl: readonly AclObject[]): boolean =>
-    acl.some((entry) => {
-      if (!entry.select) return false
-      if (entry.role === 'public') return true
-      const grantee = introspection.roles.find((r) => r.rolname === entry.role)
-      return grantee !== undefined && hasPrivsOfRole(introspection, role, grantee._id)
-    })
+    grantsAny(introspection, acl, ['select'], role)
   if (grantsSelect(target.getACL())) return true
   return columns.every((column) => grantsSelect(column.getACL()))
 }
@@ -204,14 +246,7 @@ function foreignKeyFacts(
       constraint.conenforced !== false &&
       constraint.condeferrable !== true,
     targetIsTable: target.relkind === 'r' || target.relkind === 'p',
-    targetRowSecurityActive: rowSecurityActive(introspection, target, role),
-    targetRepeatsSourceRowSecurity:
-      rowSecurityActive(introspection, source, role) &&
-      repeatsRowSecurity(
-        readPolicies(introspection, source, role),
-        readPolicies(introspection, target, role),
-        (id) => isStableFunction(introspection, id)
-      ),
+    targetRowSecurity: targetRowSecurity(introspection, source, target, role),
     targetColumnsReadable: columnsReadable(introspection, target, foreignAttributes, role)
   }
 }

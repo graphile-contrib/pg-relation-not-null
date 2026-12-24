@@ -20,8 +20,7 @@ const key = (name: string, facts: Partial<ForeignKeyFacts> = {}): ForeignKeyFact
   foreignColumns: ['id'],
   guaranteesTarget: true,
   targetIsTable: true,
-  targetRowSecurityActive: false,
-  targetRepeatsSourceRowSecurity: false,
+  targetRowSecurity: 'inactive',
   targetColumnsReadable: true,
   ...facts
 })
@@ -61,12 +60,13 @@ test('each condition fails a real foreign key on its own', () => {
   assert.equal(provesRelation({ ...real, isReferencee: true }, FACTS), false)
   assert.equal(provesRelation({ ...real, polymorphic: true }, FACTS), false)
   assert.equal(provesRelation({ ...real, keyColumnsNotNull: false }, FACTS), false)
-  for (const facts of [
+  const failing: Partial<ForeignKeyFacts>[] = [
     { guaranteesTarget: false },
     { targetIsTable: false },
-    { targetRowSecurityActive: true },
+    { targetRowSecurity: 'mayHideRows' },
     { targetColumnsReadable: false }
-  ]) {
+  ]
+  for (const facts of failing) {
     assert.equal(
       provesRelation(real, [key('tx_currency_id_fkey', facts)]),
       false,
@@ -76,10 +76,7 @@ test('each condition fails a real foreign key on its own', () => {
 })
 
 test('row security on the target is no obstacle where it repeats that of the source', () => {
-  const repeated = key('tx_currency_id_fkey', {
-    targetRowSecurityActive: true,
-    targetRepeatsSourceRowSecurity: true
-  })
+  const repeated = key('tx_currency_id_fkey', { targetRowSecurity: 'repeatsSource' })
   assert.equal(provesRelation(real, [repeated]), true)
   assert.equal(provesRelation({ ...real, rowsCarriedElsewhere: true }, [repeated]), false)
   assert.equal(provesRelation(declared, [repeated]), false)

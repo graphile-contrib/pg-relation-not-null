@@ -81,8 +81,10 @@ export function provesRelation(
       key.targetIsTable &&
       // A view's rows pass the row security of its tables as the view's owner, so only a
       // relation of the key's own table rests on the comparison.
-      (!key.targetRowSecurityActive ||
-        (key === real && !relation.rowsCarriedElsewhere && key.targetRepeatsSourceRowSecurity)) &&
+      (key.targetRowSecurity === 'inactive' ||
+        (key.targetRowSecurity === 'repeatsSource' &&
+          key === real &&
+          !relation.rowsCarriedElsewhere)) &&
       key.targetColumnsReadable
   )
 }
