@@ -18,6 +18,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { GraphQLObjectType, GraphQLSchema } from 'graphql'
 import pg from 'pg'
 import { makeSchema } from 'postgraphile'
+import { grafast } from 'postgraphile/grafast'
 import { makePgService } from 'postgraphile/adaptors/pg'
 import { PostGraphileAmberPreset } from 'postgraphile/presets/amber'
 import { PgRelationNotNullPlugin } from '../src/PgRelationNotNullPlugin/index.ts'
@@ -45,6 +46,171 @@ comment on view ${S}.${name} is E'@primaryKey id\\n@foreignKey (currency_id) ref
 }';
 comment on column ${S}.${name}.currency_id is E'@notNull';
 `
+
+/**
+ * A source and its target, both under row security, each with its policies: what follows
+ * `create policy … on <table>`.
+ */
+interface GuardedPair {
+  /** Names the tables `<key>_source` and `<key>_target`. */
+  key: string
+  name: string
+  source: string[]
+  target: string[]
+  /** What the role may do to the source besides reading it: `grant … on <source> to …`. */
+  grants?: { privileges: string; to: string }[]
+  proven: boolean
+}
+
+const ALLOWS = `using (${BASE}.allows('read'))`
+// Reads the table the mutations of `PAYLOADS` change.
+const WRITTEN = `for select using (${BASE}.allows_while_written())`
+
+const GUARDED_PAIRS: GuardedPair[] = [
+  {
+    key: 'same',
+    name: 'the target repeats the row security of the source',
+    source: [ALLOWS],
+    target: [ALLOWS],
+    proven: true
+  },
+  {
+    key: 'applied',
+    name: 'only the policies that apply to a read by the role are compared',
+    source: [
+      `for select to ${READER} using ((select ${BASE}.allows('read')) and ${BASE}.allows('more'))`,
+      `as restrictive to ${TEAM} using (${BASE}.allows('limit') is not null)`,
+      `to ${KEEPER} using (${BASE}.allows('keeper'))`,
+      `for update using (${BASE}.allows('update'))`
+    ],
+    target: [
+      `for all to ${TEAM}   using ((select ${BASE}.allows('read')) and ${BASE}.allows('more'))`,
+      `as restrictive for select to public using (${BASE}.allows('limit') is not null)`,
+      `as restrictive to ${KEEPER} using (false)`,
+      `as restrictive for insert with check (false)`,
+      `using (id > 0)`
+    ],
+    // A privilege of a role the role does not inherit is not its own.
+    grants: [{ privileges: 'insert, update, delete', to: KEEPER }],
+    proven: true
+  },
+  {
+    key: 'written',
+    name: 'the same policies, the role may update and delete the source',
+    source: [WRITTEN, 'for update using (true)', 'for delete using (true)'],
+    target: [WRITTEN],
+    grants: [{ privileges: 'update, delete', to: READER }],
+    proven: false
+  },
+  {
+    key: 'inserted',
+    name: 'the same policies, everyone may insert into the source',
+    source: [ALLOWS],
+    target: [ALLOWS],
+    grants: [{ privileges: 'insert', to: 'public' }],
+    proven: false
+  },
+  {
+    key: 'column_written',
+    name: 'the same policies, the role may update a column of the source through a role it inherits',
+    source: [ALLOWS],
+    target: [ALLOWS],
+    grants: [{ privileges: 'update (target_id)', to: TEAM }],
+    proven: false
+  },
+  {
+    key: 'hiding',
+    name: 'the target asks for another right',
+    source: [ALLOWS],
+    target: [`using (${BASE}.allows('other'))`],
+    proven: false
+  },
+  {
+    key: 'wider',
+    name: 'a second permissive policy opens the source only',
+    source: [ALLOWS, 'using (true)'],
+    target: [ALLOWS],
+    proven: false
+  },
+  {
+    key: 'inherited',
+    name: 'the policy of the target is for a role the role does not inherit',
+    source: [ALLOWS],
+    target: [`to ${KEEPER} ${ALLOWS}`],
+    proven: false
+  },
+  {
+    key: 'restricted',
+    name: 'a restrictive policy on the target only',
+    source: [ALLOWS],
+    target: [ALLOWS, `as restrictive using (${BASE}.allows('limit'))`],
+    proven: false
+  },
+  ...[
+    ['column', 'a column', 'id > 0'],
+    ['argument', 'a column passed to a function', `${BASE}.allows_id(id)`],
+    ['nested', 'a column inside a subquery', `(select ${BASE}.allows_id(id))`],
+    ['whole_row', 'the whole row', `${'$table'} is not null`],
+    ['system_column', 'a system column', 'ctid is not null'],
+    ['table_read', 'another table', `exists (select from ${S}.currency)`],
+    ['volatile', 'a volatile function', `${BASE}.allows_at_random()`],
+    ['default', 'a volatile default of a function', `${BASE}.allows_by_default()`],
+    ['set', 'a set of no promised order', `(select ${BASE}.allows_set() limit bigint '1')`],
+    ['builtin', 'a function of pg_catalog', `pg_has_role('${READER}', 'usage')`],
+    ['operator', 'an operator', 'random() < 0.5']
+  ].map(([key, reads, using]) => ({
+    key,
+    name: `the same policy reading ${reads}`,
+    source: [`using (${using})`],
+    target: [`using (${using})`],
+    proven: false
+  })),
+  // Their source rows also come by a way other than a read of the table; see the fixture.
+  {
+    key: 'returned',
+    name: 'the same policies, a function returning rows of the source',
+    source: [ALLOWS],
+    target: [ALLOWS],
+    proven: false
+  },
+  {
+    key: 'carried',
+    name: 'the same policies, a column carrying rows of the source',
+    source: [ALLOWS],
+    target: [ALLOWS],
+    proven: false
+  }
+]
+
+const guardedTable = (table: string, columns: string, policies: string[]): string => `
+create table ${S}.${table} (id int primary key${columns});
+alter table ${S}.${table} enable row level security;
+${policies
+  .map(
+    (policy, index) =>
+      `create policy p${index} on ${S}.${table} ${policy.replace('$table', table)};`
+  )
+  .join('\n')}
+`
+
+const guardedPair = ({ key, source, target }: GuardedPair): string =>
+  guardedTable(`${key}_target`, '', target) +
+  guardedTable(
+    `${key}_source`,
+    `, target_id int not null references ${S}.${key}_target (id)`,
+    source
+  )
+
+const guardedGrants = ({ key, grants = [] }: GuardedPair): string =>
+  grants
+    .map(({ privileges, to }) => `grant ${privileges} on ${S}.${key}_source to ${to};\n`)
+    .join('')
+
+/** The mutations whose payload is a row of a source their own policies no longer open. */
+const PAYLOADS = [
+  'deleteWrittenSourceByRowId(input: { rowId: 1 })',
+  'updateWrittenSourceByRowId(input: { rowId: 1, writtenSourcePatch: { rowId: 2 } })'
+]
 
 /** `NOT ENFORCED` foreign keys exist from PostgreSQL 18. */
 const fixture = (notEnforced: boolean): string => `
@@ -170,11 +336,36 @@ create table ${S}.car (
   seats int not null
 );
 
+-- What the policies call, in a schema PostGraphile does not expose.
+create function ${BASE}.allows(scope text) returns boolean stable language sql as 'select true';
+create function ${BASE}.allows_id(id int) returns boolean stable language sql as 'select true';
+create function ${BASE}.allows_at_random() returns boolean volatile language sql as 'select random() < 0.5';
+create function ${BASE}.allows_by_default(at float default random()) returns boolean stable
+  language sql as 'select at < 0.5';
+create function ${BASE}.allows_set() returns setof boolean stable language sql as 'select true';
+create function ${BASE}.allows_while_written() returns boolean stable security definer
+  language plpgsql as 'begin return exists (select from ${S}.written_source where id = 1); end';
+${GUARDED_PAIRS.map(guardedPair).join('')}
+insert into ${S}.written_target values (1);
+-- Rows of a guarded source that its row security did not let through.
+create function ${S}.every_returned_source() returns setof ${S}.returned_source
+  stable security definer language sql as 'select * from ${S}.returned_source';
+create view ${S}.carrier as select source.id, source from ${S}.carried_source source;
+-- A view reads its tables under the row security of its owner.
+create view ${S}.same_view as select id, target_id from ${S}.same_source;
+comment on view ${S}.same_view is E'@primaryKey id\\n@foreignKey (target_id) references ${S}.same_target (id)|@backedBy ${S}.same_source.same_source_target_id_fkey';
+comment on column ${S}.same_view.target_id is E'@notNull';
+-- Row security on the target only.
+create table ${S}.open_source (
+  id int primary key,
+  target_id int not null references ${S}.same_target (id)
+);
+
 grant select on all tables in schema ${S} to ${READER};
 revoke select on ${S}.keyless from ${READER};
 grant select (label) on ${S}.keyless to ${READER};
 revoke select on ${S}.rooted from ${READER};
-`
+${GUARDED_PAIRS.map(guardedGrants).join('')}`
 
 interface Case {
   name: string
@@ -184,7 +375,32 @@ interface Case {
   proven: boolean
 }
 
+/** The GraphQL name of a table of the lab. */
+const typeName = (table: string): string =>
+  table.replace(/(?:^|_)(.)/g, (_match, letter: string) => letter.toUpperCase())
+
 const CASES: Case[] = [
+  ...GUARDED_PAIRS.map(({ key, name, proven }) => ({
+    name,
+    type: typeName(`${key}_source`),
+    field: `${key.replace(/_(.)/g, (_match, letter: string) => letter.toUpperCase())}TargetByTargetId`,
+    target: typeName(`${key}_target`),
+    proven
+  })),
+  {
+    name: 'row security on the target, not on the source',
+    type: 'OpenSource',
+    field: 'sameTargetByTargetId',
+    target: 'SameTarget',
+    proven: false
+  },
+  {
+    name: 'a view backed by a key whose target repeats the row security of its source',
+    type: 'SameView',
+    field: 'sameTargetByTargetId',
+    target: 'SameTarget',
+    proven: false
+  },
   {
     name: 'a not-null key under a validated foreign key to a table the role reads',
     type: 'Item',
@@ -428,17 +644,16 @@ test('a forward relation is non-null exactly where the catalog proves its target
     const build = async (
       plugins: GraphileConfig.Plugin[],
       multipass: boolean
-    ): Promise<GraphQLSchema> => {
-      const { schema } = await makeSchema({
+    ): ReturnType<typeof makeSchema> =>
+      makeSchema({
         extends: [PostGraphileAmberPreset],
         plugins,
         gather: { pgMultipassIntrospection: multipass },
+        grafast: { context: { pgSettings: { role: READER } } },
         pgServices: [
           makePgService({ pool, schemas: [S], pgSettingsForIntrospection: { role: READER } })
         ]
       })
-      return schema
-    }
     // The plugin as any preset may order it: its answers must not depend on whether
     // the declared keys are already in the introspection when its hooks run.
     const afterFakeConstraints: GraphileConfig.Plugin = {
@@ -462,8 +677,8 @@ test('a forward relation is non-null exactly where the catalog proves its target
     // Every wrong answer of every build, so one run names them all.
     const wrong: string[] = []
     for (const { mode, multipass, plugin } of builds) {
-      const without = await build([], multipass)
-      const withPlugin = await build([plugin], multipass)
+      const { schema: without } = await build([], multipass)
+      const { schema: withPlugin, resolvedPreset } = await build([plugin], multipass)
       for (const relation of notEnforced ? [...CASES, NOT_ENFORCED_CASE] : CASES) {
         const before = fieldType(without, relation.type, relation.field)
         if (before !== relation.target) {
@@ -472,6 +687,27 @@ test('a forward relation is non-null exactly where the catalog proves its target
         const after = fieldType(withPlugin, relation.type, relation.field)
         if (after !== (relation.proven ? `${relation.target}!` : relation.target)) {
           wrong.push(`${mode}: with the plugin, ${relation.name}: ${after}`)
+        }
+      }
+      // The source row of a payload passed the policies before the change; the target is
+      // read after it.
+      for (const mutation of PAYLOADS) {
+        await pool.query(`truncate ${S}.written_source`)
+        await pool.query(`insert into ${S}.written_source values (1, 1)`)
+        const result = await grafast({
+          schema: withPlugin,
+          resolvedPreset,
+          requestContext: {},
+          source: `mutation { payload: ${mutation} {
+            writtenSource { targetId writtenTargetByTargetId { rowId } }
+          } }`
+        })
+        const answer = JSON.stringify(result)
+        if (
+          answer !==
+          '{"data":{"payload":{"writtenSource":{"targetId":1,"writtenTargetByTargetId":null}}}}'
+        ) {
+          wrong.push(`${mode}: ${mutation}: ${answer}`)
         }
       }
       assert.ok(
