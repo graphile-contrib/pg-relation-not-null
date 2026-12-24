@@ -63,6 +63,7 @@ interface GuardedPair {
 }
 
 const ALLOWS = `using (${BASE}.allows('read'))`
+const ALLOWS_BY_NAME = `using (${BASE}.allows_at(scope => 'read', place => 'here'))`
 // Reads the table the mutations of `PAYLOADS` change.
 const WRITTEN = `for select using (${BASE}.allows_while_written())`
 
@@ -93,6 +94,35 @@ const GUARDED_PAIRS: GuardedPair[] = [
     // A privilege of a role the role does not inherit is not its own.
     grants: [{ privileges: 'insert, update, delete', to: KEEPER }],
     proven: true
+  },
+  {
+    key: 'named',
+    name: 'the target repeats a policy that names the arguments of its function',
+    source: [ALLOWS_BY_NAME, `using ((select ${BASE}.allows(scope => 'read')))`],
+    target: [`using ((select ${BASE}.allows(scope := 'read')))`, ALLOWS_BY_NAME],
+    proven: true
+  },
+  {
+    key: 'named_otherwise',
+    name: 'the same values are given to other names',
+    source: [ALLOWS_BY_NAME],
+    target: [`using (${BASE}.allows_at(place => 'read', scope => 'here'))`],
+    proven: false
+  },
+  // Each of these two asks for the same right, but in another expression.
+  {
+    key: 'named_in_turn',
+    name: 'the same names and values come in another order',
+    source: [ALLOWS_BY_NAME],
+    target: [`using (${BASE}.allows_at(place => 'here', scope => 'read'))`],
+    proven: false
+  },
+  {
+    key: 'named_once',
+    name: 'the arguments are named on the source and positional on the target',
+    source: [ALLOWS_BY_NAME],
+    target: [`using (${BASE}.allows_at('read', 'here'))`],
+    proven: false
   },
   {
     key: 'written',
@@ -156,6 +186,7 @@ const GUARDED_PAIRS: GuardedPair[] = [
   ...[
     ['column', 'a column', 'id > 0'],
     ['argument', 'a column passed to a function', `${BASE}.allows_id(id)`],
+    ['named_argument', 'a column passed to a function by name', `${BASE}.allows_id(id => id)`],
     ['nested', 'a column inside a subquery', `(select ${BASE}.allows_id(id))`],
     ['whole_row', 'the whole row', `${'$table'} is not null`],
     ['system_column', 'a system column', 'ctid is not null'],
@@ -398,6 +429,7 @@ create table ${S}.car (
 
 -- What the policies call, in a schema PostGraphile does not expose.
 create function ${BASE}.allows(scope text) returns boolean stable language sql as 'select true';
+create function ${BASE}.allows_at(scope text, place text) returns boolean stable language sql as 'select true';
 create function ${BASE}.allows_id(id int) returns boolean stable language sql as 'select true';
 create function ${BASE}.allows_at_random() returns boolean volatile language sql as 'select random() < 0.5';
 create function ${BASE}.allows_by_default(at float default random()) returns boolean stable

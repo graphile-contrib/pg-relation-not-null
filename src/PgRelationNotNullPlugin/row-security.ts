@@ -21,6 +21,8 @@ const COMPARABLE_NODES = new Set([
   'BOOLEXPR',
   'NULLTEST',
   'FUNCEXPR',
+  // `f(name => …)`: an argument with the name and the position it was given to.
+  'NAMEDARGEXPR',
   // `(select f())`
   'SUBLINK',
   'QUERY',
