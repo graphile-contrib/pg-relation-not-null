@@ -219,8 +219,8 @@ const PAYLOADS = [
   'updateWrittenSourceByRowId(input: { rowId: 1, writtenSourcePatch: { rowId: 2 } })'
 ]
 
-/** `NOT ENFORCED` foreign keys exist from PostgreSQL 18. */
-const fixture = (notEnforced: boolean): string => `
+/** `NOT ENFORCED` and temporal (`PERIOD`) foreign keys exist from PostgreSQL 18. */
+const fixture = (postgres18: boolean): string => `
 create schema ${S};
 create schema ${BASE};
 grant usage on schema ${S} to ${READER};
@@ -276,7 +276,7 @@ create table ${S}.item (
   rooted_id int not null references ${S}.rooted (id),
   unchecked_id int not null,
   deferred_id int not null references ${S}.deferred (id) deferrable initially immediate,
-  unenforced_id int not null${notEnforced ? ` references ${S}.unenforced (id) not enforced` : ''},
+  unenforced_id int not null${postgres18 ? ` references ${S}.unenforced (id) not enforced` : ''},
   -- A key a smart tag states, with no constraint behind it.
   tagged_currency_id int not null
 );
@@ -347,7 +347,32 @@ create table ${S}.trip (
   place_id int not null references ${S}.place (id),
   low_id int not null references ${S}.place_low (id)
 );
-
+-- Its own keys are stored once more for each of its partitions, whose rows they hold.
+create table ${S}.tour (
+  id int primary key,
+  place_id int not null references ${S}.place (id),
+  low_id int not null references ${S}.place_low (id)
+) partition by range (id);
+comment on table ${S}.tour is E'@partitionExpose both';
+create table ${S}.tour_one partition of ${S}.tour for values from (0) to (10);
+${
+  postgres18
+    ? `
+-- The periods of a temporal key's target cover that of its source; none need equal it.
+create table ${S}.rate (
+  code int4range not null,
+  valid daterange not null,
+  primary key (code, valid without overlaps)
+);
+create table ${S}.booking (
+  id int primary key,
+  rate_code int4range not null,
+  during daterange not null,
+  foreign key (rate_code, period during) references ${S}.rate (code, period valid)
+);
+`
+    : ''
+}
 -- A relational polymorphic root: its relations are published on the interface, and
 -- each variant reaches them through a copy.
 create table ${S}.vehicle (
@@ -595,6 +620,13 @@ const CASES: Case[] = [
     proven: false
   },
   {
+    name: 'the partitioned table the key references',
+    type: 'Trip',
+    field: 'placeByPlaceId',
+    target: 'Place',
+    proven: true
+  },
+  {
     name: 'a partition of the table the key references',
     type: 'Trip',
     field: 'placeLowByPlaceId',
@@ -609,6 +641,20 @@ const CASES: Case[] = [
     proven: true
   },
   {
+    name: 'a partition of the referencing table, the key to a partitioned table',
+    type: 'TourOne',
+    field: 'placeByPlaceId',
+    target: 'Place',
+    proven: true
+  },
+  {
+    name: 'a partition of the referencing table, the key to a partition',
+    type: 'TourOne',
+    field: 'placeLowByLowId',
+    target: 'PlaceLow',
+    proven: true
+  },
+  {
     name: "a polymorphic root's relation",
     type: 'Vehicle',
     field: 'currencyByCurrencyId',
@@ -617,13 +663,23 @@ const CASES: Case[] = [
   }
 ]
 
-const NOT_ENFORCED_CASE: Case = {
-  name: 'a foreign key not enforced',
-  type: 'Item',
-  field: 'unenforcedByUnenforcedId',
-  target: 'Unenforced',
-  proven: false
-}
+/** Keys an earlier major has no syntax for. */
+const POSTGRES_18_CASES: Case[] = [
+  {
+    name: 'a foreign key not enforced',
+    type: 'Item',
+    field: 'unenforcedByUnenforcedId',
+    target: 'Unenforced',
+    proven: false
+  },
+  {
+    name: 'a temporal foreign key',
+    type: 'Booking',
+    field: 'rateByRateCodeAndDuring',
+    target: 'Rate',
+    proven: false
+  }
+]
 
 /**
  * `release()` returns when the pool has sent its goodbyes, not when the server has reaped
@@ -672,7 +728,7 @@ test('a forward relation is non-null exactly where the catalog proves its target
       "select current_setting('server_version_num')::int as version"
     )
     const version = rows[0]?.version ?? 0
-    const notEnforced = version >= 180000
+    const postgres18 = version >= 180000
     // A membership that does not inherit exists per grant from PostgreSQL 16.
     if (version >= 160000) {
       await admin.query(`GRANT ${KEEPER} TO ${READER} WITH INHERIT FALSE`)
@@ -681,7 +737,7 @@ test('a forward relation is non-null exactly where the catalog proves its target
     const lab = new pg.Client({ connectionString: labUrl })
     await lab.connect()
     try {
-      await lab.query(fixture(notEnforced))
+      await lab.query(fixture(postgres18))
     } finally {
       await lab.end()
     }
@@ -725,7 +781,7 @@ test('a forward relation is non-null exactly where the catalog proves its target
     for (const { mode, multipass, plugin } of builds) {
       const { schema: without } = await build([], multipass)
       const { schema: withPlugin, resolvedPreset } = await build([plugin], multipass)
-      for (const relation of notEnforced ? [...CASES, NOT_ENFORCED_CASE] : CASES) {
+      for (const relation of postgres18 ? [...CASES, ...POSTGRES_18_CASES] : CASES) {
         const before = fieldType(without, relation.type, relation.field)
         if (before !== relation.target) {
           wrong.push(`${mode}: without the plugin, ${relation.name}: ${before}`)
