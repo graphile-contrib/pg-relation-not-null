@@ -9,7 +9,13 @@ permissions:
   id-token: write
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   publish:
+    needs: ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -24,8 +30,6 @@ jobs:
       - run: corepack enable
       - run: yarn install --immutable
       - run: yarn build
-      - run: yarn test
-      - run: yarn prettier:check
       - name: Verify tag matches package version
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
