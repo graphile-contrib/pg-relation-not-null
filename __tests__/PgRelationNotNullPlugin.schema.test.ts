@@ -140,6 +140,13 @@ const GUARDED_PAIRS: GuardedPair[] = [
     proven: false
   },
   {
+    key: 'closed',
+    name: 'no policy opens the source to the role',
+    source: [`to ${KEEPER} ${ALLOWS}`],
+    target: [ALLOWS],
+    proven: false
+  },
+  {
     key: 'restricted',
     name: 'a restrictive policy on the target only',
     source: [ALLOWS],
@@ -322,6 +329,24 @@ comment on column ${S}.item_copy.currency_id is E'@notNull';
 create view ${S}.live_currency as select id, code from ${S}.currency where id > 0;
 comment on view ${S}.live_currency is E'@primaryKey id';
 comment on table ${S}.price is E'@foreignKey (currency_id) references ${S}.live_currency (id)|@fieldName liveCurrency|@backedBy ${S}.price.price_currency_id_fkey';
+
+-- A row of the child is read through its parent, whose key it does not have.
+create table ${S}.visit (
+  id int primary key,
+  currency_id int not null references ${S}.currency (id)
+);
+create table ${S}.guided_visit () inherits (${S}.visit);
+
+-- A key to a partitioned table is also stored once for each of its partitions.
+create table ${S}.place (id int primary key) partition by range (id);
+comment on table ${S}.place is E'@partitionExpose both';
+create table ${S}.place_low partition of ${S}.place for values from (0) to (10);
+create table ${S}.place_high partition of ${S}.place for values from (10) to (20);
+create table ${S}.trip (
+  id int primary key,
+  place_id int not null references ${S}.place (id),
+  low_id int not null references ${S}.place_low (id)
+);
 
 -- A relational polymorphic root: its relations are published on the interface, and
 -- each variant reaches them through a copy.
@@ -561,6 +586,27 @@ const CASES: Case[] = [
     field: 'liveCurrency',
     target: 'LiveCurrency',
     proven: false
+  },
+  {
+    name: 'a table with an inheritance child',
+    type: 'Visit',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: false
+  },
+  {
+    name: 'a partition of the table the key references',
+    type: 'Trip',
+    field: 'placeLowByPlaceId',
+    target: 'PlaceLow',
+    proven: false
+  },
+  {
+    name: 'a partition the key itself references',
+    type: 'Trip',
+    field: 'placeLowByLowId',
+    target: 'PlaceLow',
+    proven: true
   },
   {
     name: "a polymorphic root's relation",

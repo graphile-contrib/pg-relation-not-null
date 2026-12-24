@@ -133,9 +133,12 @@ only ever adds non-nullness, never removes it.
    references this relation's target table by the same columns, and is
    validated (`convalidated`), enforced (`conenforced`, PostgreSQL 18; every
    key of an earlier major is enforced) and not deferrable (`condeferrable`),
-   so no transaction sees a referencing row without its target. The
-   referencing relation is not a materialized view, whose stored row outlives
-   the row its key referenced.
+   so no transaction sees a referencing row without its target. A key to a
+   partitioned table does not guarantee a relation to one of its partitions: the
+   row may be in another. The referencing relation is not a materialized view,
+   whose stored row outlives the row its key referenced, and the key's own table
+   has no inheritance children (`relhassubclass`), whose rows are read through it
+   but not held by its key.
 3. **The target hides no row from the role.** The target is a table
    (`relkind` `r` or `p`), and row-level security is not active on it for the
    role or [repeats that of the source](#row-security-on-both-tables). Whether
@@ -175,6 +178,8 @@ when all of this holds for the role:
   the table or on a column of it is granted to `PUBLIC` or to a role whose
   privileges it has, as above. The row in a mutation's payload passed the
   policies before the change, and its target is read after it.
+- At least one permissive policy opens the source; without one the role sees no
+  row of it, and nothing is proved.
 - Every permissive policy that opens the source is on the target as well, and
   every restrictive policy on the target is on the source as well. The policies
   compared are those PostgreSQL applies to the role's reads: for `SELECT` or
