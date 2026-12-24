@@ -187,12 +187,15 @@ when all of this holds for the role:
   compared are those PostgreSQL applies to the role's reads: for `SELECT` or
   `ALL`, to `PUBLIC` or to a role whose privileges the role has, as above. Two
   policies are the same when their stored `USING` expressions are; their names
-  do not matter, and no predicate is reasoned about.
+  do not matter, and no predicate is reasoned about. So a function called with
+  named arguments (`f(scope => 'read')`) is the same call only where the same
+  names are given the same values in the same order: a positional call, or the
+  names in another order, is another expression.
 - Each of those policies answers alike for every row of both tables. Its
   expression is made only of constants, `AND`/`OR`/`NOT`, `IS [NOT] NULL`, calls
-  of your own functions and `(SELECT …)` around them. A column, at any depth, a
-  table, an operator, a cast or a function of `pg_catalog` disqualifies it; put
-  those inside a function.
+  of your own functions (with positional or named arguments) and `(SELECT …)`
+  around them. A column, at any depth, a table, an operator, a cast or a
+  function of `pg_catalog` disqualifies it; put those inside a function.
 - Each function called is `STABLE` or `IMMUTABLE`, returns no set and declares
   no argument defaults. The plugin believes the volatility a function declares,
   as PostgreSQL does.

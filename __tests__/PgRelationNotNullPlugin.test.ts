@@ -107,6 +107,18 @@ test('the target repeats the row security of the source', () => {
   )
 })
 
+test('a named argument is compared with its name, its position and its value', () => {
+  const named = (name: string, position: number, value: string): string =>
+    `{FUNCEXPR :funcid ${STABLE} :args ({NAMEDARGEXPR :arg ${value} :name ${name} :argnumber ${position} :location -1}) :location -1}`
+  const value = '{CONST :constvalue 1 [ 1 ]}'
+  const using = opens(named('scope', 0, value))
+  assert.equal(repeats([using], [using]), true)
+  assert.equal(repeats([using], [opens(named('place', 1, value))]), false)
+  assert.equal(repeats([using], [opens(named('scope', 0, '{CONST :constvalue 1 [ 0 ]}'))]), false)
+  const readsRow = opens(named('scope', 0, '{VAR :varno 1 :varattno 2 :varlevelsup 0}'))
+  assert.equal(repeats([readsRow], [readsRow]), false)
+})
+
 test('row security that may hide the target of a visible row is not repeated', () => {
   const always = '{CONST :constvalue 1 [ 1 ]}'
   assert.equal(repeats([opens(call(STABLE))], []), false)
