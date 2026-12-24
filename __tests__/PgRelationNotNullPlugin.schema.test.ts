@@ -140,6 +140,13 @@ const GUARDED_PAIRS: GuardedPair[] = [
     proven: false
   },
   {
+    key: 'closed',
+    name: 'no policy opens the source to the role',
+    source: [`to ${KEEPER} ${ALLOWS}`],
+    target: [ALLOWS],
+    proven: false
+  },
+  {
     key: 'restricted',
     name: 'a restrictive policy on the target only',
     source: [ALLOWS],
@@ -212,8 +219,8 @@ const PAYLOADS = [
   'updateWrittenSourceByRowId(input: { rowId: 1, writtenSourcePatch: { rowId: 2 } })'
 ]
 
-/** `NOT ENFORCED` foreign keys exist from PostgreSQL 18. */
-const fixture = (notEnforced: boolean): string => `
+/** `NOT ENFORCED` and temporal (`PERIOD`) foreign keys exist from PostgreSQL 18. */
+const fixture = (postgres18: boolean): string => `
 create schema ${S};
 create schema ${BASE};
 grant usage on schema ${S} to ${READER};
@@ -269,7 +276,7 @@ create table ${S}.item (
   rooted_id int not null references ${S}.rooted (id),
   unchecked_id int not null,
   deferred_id int not null references ${S}.deferred (id) deferrable initially immediate,
-  unenforced_id int not null${notEnforced ? ` references ${S}.unenforced (id) not enforced` : ''},
+  unenforced_id int not null${postgres18 ? ` references ${S}.unenforced (id) not enforced` : ''},
   -- A key a smart tag states, with no constraint behind it.
   tagged_currency_id int not null
 );
@@ -299,6 +306,16 @@ create view ${S}.cross_schema_view as select id, currency_id from ${BASE}.tx;
 comment on view ${S}.cross_schema_view is E'@primaryKey id\\n@foreignKey (currency_id) references ${S}.currency (id)|@backedBy ${BASE}.tx.tx_currency_id_fkey';
 comment on column ${S}.cross_schema_view.currency_id is E'@notNull';
 
+-- The same over one partition: its key is the copy of the partitioned table's.
+create table ${BASE}.ledger (
+  id int primary key,
+  currency_id int not null references ${S}.currency (id)
+) partition by range (id);
+create table ${BASE}.ledger_one partition of ${BASE}.ledger for values from (0) to (10);
+create view ${S}.partition_view as select id, currency_id from ${BASE}.ledger_one;
+comment on view ${S}.partition_view is E'@primaryKey id\\n@foreignKey (currency_id) references ${S}.currency (id)|@backedBy ${BASE}.ledger_one.ledger_currency_id_fkey';
+comment on column ${S}.partition_view.currency_id is E'@notNull';
+
 -- One key per branch: every named key must hold.
 create view ${S}.union_view as
   select id, currency_id from ${S}.item union all select id, currency_id from ${S}.price;
@@ -323,6 +340,49 @@ create view ${S}.live_currency as select id, code from ${S}.currency where id > 
 comment on view ${S}.live_currency is E'@primaryKey id';
 comment on table ${S}.price is E'@foreignKey (currency_id) references ${S}.live_currency (id)|@fieldName liveCurrency|@backedBy ${S}.price.price_currency_id_fkey';
 
+-- A row of the child is read through its parent, whose key it does not have.
+create table ${S}.visit (
+  id int primary key,
+  currency_id int not null references ${S}.currency (id)
+);
+create table ${S}.guided_visit () inherits (${S}.visit);
+
+-- A key to a partitioned table is also stored once for each of its partitions.
+create table ${S}.place (id int primary key) partition by range (id);
+comment on table ${S}.place is E'@partitionExpose both';
+create table ${S}.place_low partition of ${S}.place for values from (0) to (10);
+create table ${S}.place_high partition of ${S}.place for values from (10) to (20);
+create table ${S}.trip (
+  id int primary key,
+  place_id int not null references ${S}.place (id),
+  low_id int not null references ${S}.place_low (id)
+);
+-- Its own keys are stored once more for each of its partitions, whose rows they hold.
+create table ${S}.tour (
+  id int primary key,
+  place_id int not null references ${S}.place (id),
+  low_id int not null references ${S}.place_low (id)
+) partition by range (id);
+comment on table ${S}.tour is E'@partitionExpose both';
+create table ${S}.tour_one partition of ${S}.tour for values from (0) to (10);
+${
+  postgres18
+    ? `
+-- The periods of a temporal key's target cover that of its source; none need equal it.
+create table ${S}.rate (
+  code int4range not null,
+  valid daterange not null,
+  primary key (code, valid without overlaps)
+);
+create table ${S}.booking (
+  id int primary key,
+  rate_code int4range not null,
+  during daterange not null,
+  foreign key (rate_code, period during) references ${S}.rate (code, period valid)
+);
+`
+    : ''
+}
 -- A relational polymorphic root: its relations are published on the interface, and
 -- each variant reaches them through a copy.
 create table ${S}.vehicle (
@@ -439,6 +499,13 @@ const CASES: Case[] = [
   {
     name: '@backedBy naming a foreign key in a schema PostGraphile does not expose',
     type: 'CrossSchemaView',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: true
+  },
+  {
+    name: '@backedBy naming the key of a partition in a schema PostGraphile does not expose',
+    type: 'PartitionView',
     field: 'currencyByCurrencyId',
     target: 'Currency',
     proven: true
@@ -563,6 +630,48 @@ const CASES: Case[] = [
     proven: false
   },
   {
+    name: 'a table with an inheritance child',
+    type: 'Visit',
+    field: 'currencyByCurrencyId',
+    target: 'Currency',
+    proven: false
+  },
+  {
+    name: 'the partitioned table the key references',
+    type: 'Trip',
+    field: 'placeByPlaceId',
+    target: 'Place',
+    proven: true
+  },
+  {
+    name: 'a partition of the table the key references',
+    type: 'Trip',
+    field: 'placeLowByPlaceId',
+    target: 'PlaceLow',
+    proven: false
+  },
+  {
+    name: 'a partition the key itself references',
+    type: 'Trip',
+    field: 'placeLowByLowId',
+    target: 'PlaceLow',
+    proven: true
+  },
+  {
+    name: 'a partition of the referencing table, the key to a partitioned table',
+    type: 'TourOne',
+    field: 'placeByPlaceId',
+    target: 'Place',
+    proven: true
+  },
+  {
+    name: 'a partition of the referencing table, the key to a partition',
+    type: 'TourOne',
+    field: 'placeLowByLowId',
+    target: 'PlaceLow',
+    proven: true
+  },
+  {
     name: "a polymorphic root's relation",
     type: 'Vehicle',
     field: 'currencyByCurrencyId',
@@ -571,13 +680,23 @@ const CASES: Case[] = [
   }
 ]
 
-const NOT_ENFORCED_CASE: Case = {
-  name: 'a foreign key not enforced',
-  type: 'Item',
-  field: 'unenforcedByUnenforcedId',
-  target: 'Unenforced',
-  proven: false
-}
+/** Keys an earlier major has no syntax for. */
+const POSTGRES_18_CASES: Case[] = [
+  {
+    name: 'a foreign key not enforced',
+    type: 'Item',
+    field: 'unenforcedByUnenforcedId',
+    target: 'Unenforced',
+    proven: false
+  },
+  {
+    name: 'a temporal foreign key',
+    type: 'Booking',
+    field: 'rateByRateCodeAndDuring',
+    target: 'Rate',
+    proven: false
+  }
+]
 
 /**
  * `release()` returns when the pool has sent its goodbyes, not when the server has reaped
@@ -626,7 +745,7 @@ test('a forward relation is non-null exactly where the catalog proves its target
       "select current_setting('server_version_num')::int as version"
     )
     const version = rows[0]?.version ?? 0
-    const notEnforced = version >= 180000
+    const postgres18 = version >= 180000
     // A membership that does not inherit exists per grant from PostgreSQL 16.
     if (version >= 160000) {
       await admin.query(`GRANT ${KEEPER} TO ${READER} WITH INHERIT FALSE`)
@@ -635,7 +754,7 @@ test('a forward relation is non-null exactly where the catalog proves its target
     const lab = new pg.Client({ connectionString: labUrl })
     await lab.connect()
     try {
-      await lab.query(fixture(notEnforced))
+      await lab.query(fixture(postgres18))
     } finally {
       await lab.end()
     }
@@ -679,7 +798,7 @@ test('a forward relation is non-null exactly where the catalog proves its target
     for (const { mode, multipass, plugin } of builds) {
       const { schema: without } = await build([], multipass)
       const { schema: withPlugin, resolvedPreset } = await build([plugin], multipass)
-      for (const relation of notEnforced ? [...CASES, NOT_ENFORCED_CASE] : CASES) {
+      for (const relation of postgres18 ? [...CASES, ...POSTGRES_18_CASES] : CASES) {
         const before = fieldType(without, relation.type, relation.field)
         if (before !== relation.target) {
           wrong.push(`${mode}: without the plugin, ${relation.name}: ${before}`)

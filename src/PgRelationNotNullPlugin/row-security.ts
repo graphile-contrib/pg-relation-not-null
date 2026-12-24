@@ -47,9 +47,9 @@ function withoutLocations(tree: string): string {
 }
 
 /**
- * Every permissive policy that opens the source also opens the target, every
- * restrictive policy of the target also restricts the source, and each of them answers
- * alike for both tables.
+ * Some permissive policy opens the source, every one that does also opens the target,
+ * every restrictive policy of the target also restricts the source, and each of them
+ * answers alike for both tables.
  */
 export function repeatsRowSecurity(
   source: readonly ReadPolicy[],
@@ -64,6 +64,7 @@ export function repeatsRowSecurity(
         withoutLocations(other.using) === withoutLocations(policy.using)
     )
   return (
+    source.some((policy) => policy.permissive) &&
     source.every((policy) => !policy.permissive || repeated(policy, target)) &&
     target.every((policy) => policy.permissive || repeated(policy, source))
   )

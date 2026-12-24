@@ -42,7 +42,7 @@ function carriedElsewhere(
 export function PgRelationNotNullPlugin(): GraphileConfig.Plugin {
   return {
     name: 'PgRelationNotNullPlugin',
-    version: '0.2.0',
+    version: '0.2.1',
     description:
       'Publishes a forward relation non-null where the introspection proves its target ' +
       'row exists and is visible to the role the schema is built under.',
